@@ -1,0 +1,64 @@
+// What the page and the server share: the plugin's routes and their bodies, its app, and the seeded thing its signing
+// key's secret is bound to.
+
+import { bool, EpochMs, lit, nul, num, obj, oneOf, opt, type Static, str, union } from "@earendil-works/pi-roam/v1";
+import { webPushPlugin } from "./plugin.ts";
+
+/** The plugin's app: the page to enable, test and disable notifications on this device. */
+export const WebPushApp = webPushPlugin.app("app");
+
+/** The one thing the VAPID private key is bound to in Pi's Secrets; it has no page and grants nothing. */
+export const SigningKeyKind = webPushPlugin.thing("signing-key", {
+	version: 1,
+	seed: { name: "Web Push", input: {} },
+	input: obj({}),
+	ticks: {},
+});
+
+/** The service worker's scope: its script's own folder, so it stands beside Pi's worker at `/`. */
+export const WORKER_SCOPE = webPushPlugin.route("");
+export const WORKER_PATH = webPushPlugin.route("sw.js");
+export const STATUS_PATH = webPushPlugin.route("status");
+export const SUBSCRIBE_PATH = webPushPlugin.route("subscribe");
+export const UNSUBSCRIBE_PATH = webPushPlugin.route("unsubscribe");
+export const TEST_PATH = webPushPlugin.route("test");
+
+/** The longest push endpoint taken, in characters. */
+export const ENDPOINT_MAX = 2048;
+
+/** A device: the random UUID its browser made and keeps. It names a row of the signed-in person's, and is no secret. */
+export const Device = str({ pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" });
+
+/** A push subscription as `PushSubscription.toJSON()` writes it. */
+export const Subscription = obj({
+	endpoint: str({ min: 1, max: ENDPOINT_MAX }),
+	expirationTime: opt(union([num(), nul()])),
+	keys: obj({
+		// An uncompressed P-256 point: 65 bytes starting 0x04, whose base64url starts with "B".
+		p256dh: str({ pattern: "^B[A-Za-z0-9_-]{86}$" }),
+		// 16 bytes.
+		auth: str({ pattern: "^[A-Za-z0-9_-]{22}$" }),
+	}),
+});
+export type Subscription = Static<typeof Subscription>;
+
+export const DeviceBody = obj({ device: Device });
+export const SubscribeBody = obj({ device: Device, subscription: Subscription });
+
+/** What the server says of one person's one device. */
+export const PushStatus = obj({
+	subscribed: bool(),
+	/** The VAPID public key, base64url: what a browser subscribes with. */
+	publicKey: str(),
+	lastSentAt: union([EpochMs, nul()]),
+	lastError: union([str(), nul()]),
+	serverTime: EpochMs,
+});
+export type PushStatus = Static<typeof PushStatus>;
+
+/** A test's answer: `none` when the device has no subscription here, `expired` when the push service dropped it. */
+export const TestAnswer = union([
+	obj({ outcome: oneOf("sent", "expired", "failed"), status: PushStatus }),
+	obj({ outcome: lit("none"), error: str(), status: PushStatus }),
+]);
+export type TestAnswer = Static<typeof TestAnswer>;
