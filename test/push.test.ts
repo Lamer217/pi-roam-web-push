@@ -13,10 +13,11 @@ import { TEST_PAYLOAD } from "../send.ts";
 import { asking, ENDPOINT } from "./client.ts";
 
 type Send = typeof webPush.sendNotification;
+type Sent = Parameters<Send>;
 
 /** What the push service does with the next sends. */
 let service: Send;
-let sent: Parameters<Send>[];
+let sent: Sent[];
 let server: TestServer;
 let ann: ReturnType<typeof asking>;
 
@@ -103,6 +104,31 @@ it("drops the end of a send whose device subscribed anew meanwhile", async () =>
 	service = answers(201);
 	await ann.test();
 	assert.equal(sent.at(-1)?.[0].endpoint, renewed);
+});
+
+it("signs with the same key pair for the same subscription after a restart", async () => {
+	const ben = await person(server, { name: "Ben" }, context);
+	const before = asking(server, ben);
+	await before.subscribe();
+	assert.equal((await before.test()).outcome, "sent");
+
+	const first = server;
+	server = await first.restart(context);
+	assert.deepEqual(first.errors, []);
+	assert.equal(server.dataDir, first.dataDir);
+
+	const after = asking(server, ben);
+	assert.equal((await after.status()).subscribed, true);
+	const { outcome, status } = await after.test();
+	assert.equal(outcome, "sent");
+	assert.equal(status.subscribed, true);
+	assert.equal(sent.length, 2);
+	const [[toBefore, , { vapidDetails: kept }], [toAfter, , { vapidDetails: read }]] = sent as [Sent, Sent];
+	assert.equal(Buffer.from(kept.privateKey, "base64url").length, 32);
+	assert.equal(read.publicKey, kept.publicKey);
+	// Compared as a boolean: a failure must not print the key.
+	assert.ok(read.privateKey === kept.privateKey, "the private key is the one kept before the restart");
+	assert.deepEqual(toAfter, toBefore);
 });
 
 it("keeps the private key out of every answer and of the data directory in the clear", async () => {
