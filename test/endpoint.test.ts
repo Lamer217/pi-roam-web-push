@@ -76,6 +76,10 @@ it("refuses internal names, also with a final dot or in capitals", () => {
 	assert.equal(endpointOf("https://push.notlocal/x").hostname, "push.notlocal");
 });
 
+it("refuses a host web-push's own parser would cut to a private address", () => {
+	for (const mark of [";", "'", '"', "`", "{", "*", ",", "_"]) refused(`https://127.0.0.1${mark}push.example.com/x`);
+});
+
 it("tells public addresses from every other range", () => {
 	for (const address of [
 		"8.8.8.8",

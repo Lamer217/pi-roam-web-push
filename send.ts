@@ -1,7 +1,7 @@
 // Sending the one fixed test notification: `web-push` encrypts and signs it, `endpoint.ts` decides where it may go. Any
 // answer but 2xx is a failure, a redirect too: `web-push` follows none.
 
-import type { sendNotification } from "web-push";
+import type webPush from "web-push";
 import type { Subscription } from "./contract.ts";
 import { EndpointError, endpointOf, publicAgent, type Resolve } from "./endpoint.ts";
 
@@ -21,7 +21,7 @@ const TTL_SECONDS = 60;
 export const SEND_TIMEOUT_MS = 10_000;
 
 /** What a send goes through: the network's own in Pi, a test's in tests. */
-export type Sending = { readonly send: typeof sendNotification; readonly resolve: Resolve };
+export type Sending = { readonly send: typeof webPush.sendNotification; readonly resolve: Resolve };
 
 export type VapidKeys = { readonly publicKey: string; readonly privateKey: string };
 
@@ -44,8 +44,10 @@ export async function sendTest(
 	const timer = setTimeout(() => late.reject(new SendTimeout()), timeoutMs);
 	let host = "";
 	try {
-		host = endpointOf(subscription.endpoint).hostname;
-		const sending = send(subscription, TEST_PAYLOAD, {
+		const url = endpointOf(subscription.endpoint);
+		host = url.hostname;
+		// The URL as it was judged, not its text: `web-push`'s older parser can read another host in that.
+		const sending = send({ endpoint: url.href, keys: subscription.keys }, TEST_PAYLOAD, {
 			TTL: TTL_SECONDS,
 			timeout: timeoutMs,
 			agent,

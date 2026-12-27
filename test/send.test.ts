@@ -6,10 +6,11 @@ import { createServer, type IncomingMessage, type RequestListener } from "node:h
 import { Agent } from "node:https";
 import { type AddressInfo, connect } from "node:net";
 import { it, type TestContext } from "node:test";
-import { generateVAPIDKeys, sendNotification } from "web-push";
+import webPush from "web-push";
 import type { Address } from "../endpoint.ts";
 import { type Sending, sendTest, TEST_PAYLOAD } from "../send.ts";
 
+const { generateVAPIDKeys, sendNotification } = webPush;
 const KEYS = generateVAPIDKeys();
 const SUBSCRIPTION = {
 	endpoint: "https://push.example.com/send/secret-path?token=secret-query",
@@ -141,6 +142,17 @@ it("judges the endpoint again before a send: a private one is never handed to we
 	const outcome = await sendTest({ send, resolve }, { ...SUBSCRIPTION, endpoint: "https://127.0.0.1/push" }, KEYS);
 	assert.deepEqual(outcome, { kind: "failed", error: "The push endpoint is not a public address." });
 	assert.equal(sent, 0);
+});
+
+it("hands web-push the URL as it was judged, not the text it came as", async () => {
+	const endpoints: string[] = [];
+	const send: typeof sendNotification = async ({ endpoint }) => {
+		endpoints.push(endpoint);
+		return { statusCode: 201 };
+	};
+	const endpoint = "https:/push.example.com\\@127.0.0.1/x";
+	assert.deepEqual(await sendTest({ send, resolve }, { ...SUBSCRIPTION, endpoint }, KEYS), { kind: "sent" });
+	assert.deepEqual(endpoints, ["https://push.example.com/@127.0.0.1/x"]);
 });
 
 it("refuses, at the real connection, a public name that resolves to a private address", async () => {

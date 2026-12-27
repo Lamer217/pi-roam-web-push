@@ -1,7 +1,7 @@
 // Asking the plugin's routes as a page does: over HTTP, with a person's bearer token.
 import assert from "node:assert/strict";
 import type { PagePerson, TestServer } from "@earendil-works/pi-roam/v1/testing";
-import { generateVAPIDKeys } from "web-push";
+import webPush from "web-push";
 import type { PushStatus, TestAnswer } from "../contract.ts";
 
 export const DEVICE = "0b7f9a52-6f0e-4c0e-9d5e-3f1f4f6f2a10";
@@ -11,7 +11,7 @@ export const subscriptionAt = (endpoint: string) => ({
 	endpoint,
 	expirationTime: null,
 	// A real P-256 point, so web-push can encrypt to it.
-	keys: { p256dh: generateVAPIDKeys().publicKey, auth: Buffer.alloc(16, 7).toString("base64url") },
+	keys: { p256dh: webPush.generateVAPIDKeys().publicKey, auth: Buffer.alloc(16, 7).toString("base64url") },
 });
 
 export const ENDPOINT = "https://fcm.googleapis.com/fcm/send/test";

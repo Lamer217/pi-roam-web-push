@@ -6,9 +6,9 @@ notifications on for one device and sends it a fixed test. No session event send
 ## Install
 
 1. In this folder: `npm install --ignore-scripts --no-package-lock`.
-2. `pi-roam plugin install <this folder>`, or **Add plugin** on the Plugins page, then **Apply**. Adding it needs no
-   restart. A later change of the `web-push` package does: Node loads it itself (`chord.external`) and keeps the version
-   it loaded first.
+2. `pi-roam plugin install <this folder>`, or **Add plugin** on the Plugins page, then **Apply**. It needs no
+   restart: its dependencies are bundled into it. (`supports-color` is one only because `web-push`'s `debug` names it,
+   and the bundler has to find it.)
 
 ## Use
 
@@ -47,5 +47,6 @@ npm test
 CHROMIUM_BIN=/usr/bin/google-chrome npm run test:page
 ```
 
-`npm run test:page` opens the app in a real Chrome. The tests load a copy of the plugin outside this folder: a plugin
-build refuses Pi Roam's contract files (`/v1/server/secrets`) while Pi Roam lies in the plugin's own `node_modules`.
+`npm run test:page` opens the app in a real Chrome. The tests load a copy of the plugin outside this folder: a
+build bundles dependencies from the plugin's own `node_modules`, and the copy's holds only the runtime ones. Pi Roam,
+here a dev dependency, stays out of it, as a build refuses its contract files (`/v1/server/secrets`) from there.

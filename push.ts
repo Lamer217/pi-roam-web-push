@@ -26,7 +26,7 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { OneThing, thingServer } from "@earendil-works/pi-roam/v1/server";
 import { Secrets, withSecret } from "@earendil-works/pi-roam/v1/server/secrets";
-import { generateVAPIDKeys, sendNotification } from "web-push";
+import webPush from "web-push";
 import { Device, PushStatus, SigningKeyKind, Subscription, TestAnswer } from "./contract.ts";
 import { systemResolve } from "./endpoint.ts";
 import { webPushPlugin } from "./plugin.ts";
@@ -78,7 +78,7 @@ const SigningKeys = webPushPlugin.table("signing-keys", {
 /** Serves `Push` and the signing key's kind on `host`; tests hand in a `sending` of their own. */
 export function servePush(
 	host: FacetHost<PiRoamPrincipal>,
-	sending: Sending = { send: sendNotification, resolve: systemResolve },
+	sending: Sending = { send: webPush.sendNotification, resolve: systemResolve },
 ): void {
 	thingServer(host, SigningKeyKind, { implement: () => ({}) });
 	host.serve(Push, (_params, self) => {
@@ -109,7 +109,7 @@ export function servePush(
 		const makeSigningKey = async (thing: ThingId) => {
 			// No caller's work: one that goes away must not end it for the others.
 			const ctx = BACKGROUND_CONTEXT;
-			const { publicKey, privateKey } = generateVAPIDKeys();
+			const { publicKey, privateKey } = webPush.generateVAPIDKeys();
 			const value = new TextEncoder().encode(privateKey);
 			let token: string;
 			try {

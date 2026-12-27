@@ -31,6 +31,10 @@ export function endpointOf(text: string): URL {
 		if (!isPublicAddress(host)) throw new EndpointError("The push endpoint is not a public address.");
 	} else if (!host.includes(".") || INTERNAL_NAMES.some((name) => host === name || host.endsWith(`.${name}`))) {
 		throw new EndpointError("The push endpoint is not a public host name.");
+	} else if (!/^[a-z0-9.-]+$/.test(host)) {
+		// `web-push` parses the URL again with `url.parse`, which ends a host at such a character: `127.0.0.1;a.com`
+		// would connect to 127.0.0.1, and a connection to an address asks no `lookup`.
+		throw new EndpointError("The push endpoint's host name holds a character it can't have.");
 	}
 	return url;
 }

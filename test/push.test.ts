@@ -6,13 +6,13 @@ import { join } from "node:path";
 import { afterEach, beforeEach, it } from "node:test";
 import { BACKGROUND_CONTEXT as context, defineFacet } from "@earendil-works/pi-roam/v1";
 import { person, type TestServer, testServer } from "@earendil-works/pi-roam/v1/testing";
-import type { sendNotification } from "web-push";
+import type webPush from "web-push";
 import { servePush } from "../push.ts";
 import { serveRoutes } from "../routes.ts";
 import { TEST_PAYLOAD } from "../send.ts";
 import { asking, ENDPOINT } from "./client.ts";
 
-type Send = typeof sendNotification;
+type Send = typeof webPush.sendNotification;
 
 /** What the push service does with the next sends. */
 let service: Send;

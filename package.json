@@ -17,12 +17,8 @@
 		"@earendil-works/pi-roam": "^1.12.0"
 	},
 	"dependencies": {
-		"web-push": "4.0.0"
-	},
-	"chord": {
-		"external": [
-			"web-push"
-		]
+		"supports-color": "10.0.0",
+		"web-push": "3.6.7"
 	},
 	"devDependencies": {
 		"@earendil-works/pi-roam": "1.12.0",
