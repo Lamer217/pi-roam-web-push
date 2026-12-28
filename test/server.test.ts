@@ -5,13 +5,17 @@ import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { AllPeople, BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
-import { owner, person, type TestServer, testServer } from "@earendil-works/pi-roam/v1/testing";
-import { SERVICE_WORKER } from "../service-worker.ts";
+import { ids, owner, person, type TestServer, testServer } from "@earendil-works/pi-roam/v1/testing";
+import { ALL_ON, type PushStatus } from "../contract.ts";
+import { serviceWorker } from "../service-worker.ts";
 import { asking, DEVICE, ENDPOINT, subscriptionAt } from "./client.ts";
 import { copyPluginTo, pluginCopy } from "./plugin-copy.ts";
 
 const PLUGIN = pluginCopy();
 const OTHER_DEVICE = "5d2c4c0e-52a5-4b5e-8f39-1a2b3c4d5e6f";
+const SESSION = ids.session("3f4a7b2c-1d5e-4f6a-8b9c-0d1e2f3a4b5c");
+const VIEW = "7a8b9c0d-1e2f-4a3b-9c4d-5e6f7a8b9c0d";
+const VIEWING = { session: SESSION, view: VIEW, visible: true, beat: 0 };
 
 describe("the routes", () => {
 	let server: TestServer;
@@ -32,7 +36,7 @@ describe("the routes", () => {
 		assert.equal(response.headers.get("content-disposition"), null);
 		assert.doesNotMatch(response.headers.get("content-security-policy") ?? "", /sandbox/);
 		const script = await response.text();
-		assert.equal(script, SERVICE_WORKER);
+		assert.equal(script, serviceWorker((await (await signedIn("Ann")).status()).publicKey));
 		assert.match(script, /addEventListener\("push"/);
 		assert.match(script, /addEventListener\("notificationclick"/);
 
@@ -44,7 +48,7 @@ describe("the routes", () => {
 	it("answers 401 to a caller who isn't signed in", async () => {
 		const at = `http://127.0.0.1:${server.port}/x/web-push`;
 		assert.equal((await fetch(`${at}/status?device=${DEVICE}`)).status, 401);
-		for (const route of ["subscribe", "unsubscribe", "test"]) {
+		for (const route of ["subscribe", "unsubscribe", "settings", "viewing", "test"]) {
 			const response = await fetch(`${at}/${route}`, { method: "POST", body: JSON.stringify({ device: DEVICE }) });
 			assert.equal(response.status, 401, route);
 		}
@@ -53,28 +57,53 @@ describe("the routes", () => {
 	it("refuses another site's request, whatever token it carries", async () => {
 		const ann = await signedIn("Ann");
 		await ann.subscribe();
+		const bodies: Record<string, unknown> = {
+			subscribe: { device: DEVICE, subscription: subscriptionAt(ENDPOINT) },
+			unsubscribe: { device: DEVICE },
+			settings: { device: DEVICE, ...ALL_ON },
+			viewing: VIEWING,
+			test: { device: DEVICE },
+		};
 		for (const headers of [
 			{ Origin: "https://evil.example" },
 			{ "Sec-Fetch-Site": "cross-site" },
 			{ Origin: "https://evil.example", "Sec-Fetch-Site": "cross-site" },
 		] as Record<string, string>[])
-			for (const route of ["subscribe", "unsubscribe", "test"]) {
-				const body = {
-					device: DEVICE,
-					...(route === "subscribe" ? { subscription: subscriptionAt(ENDPOINT) } : {}),
-				};
+			for (const [route, body] of Object.entries(bodies))
 				assert.equal((await ann.post(route, body, headers)).status, 403, `${route} ${JSON.stringify(headers)}`);
-			}
 		assert.equal((await ann.status()).subscribed, true);
 		// The page's own requests carry both, and pass.
 		const own = { Origin: `http://127.0.0.1:${server.port}`, "Sec-Fetch-Site": "same-origin" };
 		assert.equal((await ann.post("unsubscribe", { device: DEVICE }, own)).status, 200);
 	});
 
+	it("refuses a signed-in principal that is no person on settings and viewing", async () => {
+		const at = `http://127.0.0.1:${server.port}/x/web-push`;
+		for (const [who, principal] of [
+			["worker", { kind: "worker", session: SESSION }],
+			["server", { kind: "server" }],
+		] as const)
+			for (const [route, body] of [
+				["settings", { device: DEVICE, ...ALL_ON }],
+				["viewing", VIEWING],
+			] as const) {
+				const response = await fetch(`${at}/${route}`, {
+					method: "POST",
+					headers: { Authorization: `Bearer ${server.token(principal)}` },
+					body: JSON.stringify(body),
+				});
+				assert.equal(response.status, 403, `${who} ${route}`);
+			}
+	});
+
+	it("takes a person's word on what they see", async () => {
+		const ann = await signedIn("Ann");
+		assert.equal(await ann.viewing(VIEWING), null);
+	});
 	it("answers a device's status whole, with a public key a browser can subscribe with", async () => {
 		const ann = await signedIn("Ann");
 		const { publicKey, serverTime, ...rest } = await ann.status();
-		assert.deepEqual(rest, { subscribed: false, lastSentAt: null, lastError: null });
+		assert.deepEqual(rest, { subscribed: false, settings: ALL_ON, lastSentAt: null, lastError: null });
 		assert.ok(Number.isInteger(serverTime));
 		const key = Buffer.from(publicKey, "base64url");
 		assert.equal(key.length, 65);
@@ -91,6 +120,27 @@ describe("the routes", () => {
 		assert.equal((await ann.status(OTHER_DEVICE)).subscribed, true);
 	});
 
+	it("refuses settings and viewing bodies it doesn't know", async () => {
+		const ann = await signedIn("Ann");
+		for (const [what, body] of Object.entries({
+			"settings without failed": { device: DEVICE, finished: true, needsInput: true },
+			"settings with a non-bool": { device: DEVICE, ...ALL_ON, failed: "yes" },
+			"settings with a person of its own": { device: DEVICE, ...ALL_ON, person: "ann" },
+			"settings for a device that is no UUID": { device: "../ann", ...ALL_ON },
+		}))
+			assert.equal((await ann.post("settings", body)).status, 400, what);
+		for (const [what, body] of Object.entries({
+			"viewing without beat": { session: SESSION, view: VIEW, visible: true },
+			"viewing with a non-bool": { ...VIEWING, visible: "yes" },
+			"viewing with a person of its own": { ...VIEWING, person: "ann" },
+			"viewing for a session that is no UUID": { ...VIEWING, session: "../evil" },
+			"viewing from a view that is no UUID": { ...VIEWING, view: "../evil" },
+			"viewing with a negative beat": { ...VIEWING, beat: -1 },
+		}))
+			assert.equal((await ann.post("viewing", body)).status, 400, what);
+		assert.equal((await ann.post("settings", "x".repeat(9 * 1024))).status, 413);
+		assert.equal((await ann.post("viewing", "x".repeat(9 * 1024))).status, 413);
+	});
 	it("keeps a person's device from everyone else, also under the same device id", async () => {
 		const ann = await signedIn("Ann");
 		const ben = await signedIn("Ben");
@@ -168,6 +218,82 @@ describe("the routes", () => {
 		while ((await them.status()).subscribed);
 		assert.equal((await ann.status()).subscribed, true);
 	});
+
+	it("gives a new subscription all alerts switched on", async () => {
+		const ann = await signedIn("Ann");
+		assert.deepEqual((await ann.subscribe()).settings, ALL_ON);
+		assert.deepEqual((await ann.status()).settings, ALL_ON);
+	});
+
+	it("keeps a device's alert settings", async () => {
+		const ann = await signedIn("Ann");
+		await ann.subscribe();
+		const settings = { finished: false, needsInput: true, failed: false };
+		assert.deepEqual((await ann.configure(settings)).settings, settings);
+		assert.deepEqual((await ann.status()).settings, settings);
+	});
+
+	it("keeps no settings for a device without a subscription", async () => {
+		const ann = await signedIn("Ann");
+		const settings = { finished: false, needsInput: false, failed: false };
+		assert.deepEqual((await ann.configure(settings)).settings, ALL_ON);
+		assert.deepEqual((await ann.subscribe()).settings, ALL_ON);
+		assert.deepEqual((await ann.status()).settings, ALL_ON);
+	});
+
+	it("keeps settings when the same subscription is sent again", async () => {
+		const ann = await signedIn("Ann");
+		const subscription = subscriptionAt(ENDPOINT);
+		const body = { device: DEVICE, subscription };
+		assert.equal((await ann.post("subscribe", body)).status, 200);
+		const settings = { finished: false, needsInput: true, failed: false };
+		await ann.configure(settings);
+		const again = await ann.post("subscribe", body);
+		assert.equal(again.status, 200);
+		assert.deepEqual(((await again.json()) as PushStatus).settings, settings);
+		assert.deepEqual((await ann.status()).settings, settings);
+	});
+
+	it("starts every alert on again after an unsubscribe and a subscribe", async () => {
+		const ann = await signedIn("Ann");
+		await ann.subscribe();
+		const off = { finished: false, needsInput: false, failed: false };
+		assert.deepEqual((await ann.configure(off)).settings, off);
+		assert.equal((await ann.unsubscribe()).subscribed, false);
+		assert.deepEqual((await ann.subscribe()).settings, ALL_ON);
+		assert.deepEqual((await ann.status()).settings, ALL_ON);
+	});
+
+	it("keeps two people's settings apart under the same device id", async () => {
+		const ann = await signedIn("Ann");
+		const ben = await signedIn("Ben");
+		await ann.subscribe();
+		await ben.subscribe();
+		const annSettings = { finished: false, needsInput: true, failed: false };
+		const benSettings = { finished: true, needsInput: false, failed: false };
+		assert.deepEqual((await ann.configure(annSettings)).settings, annSettings);
+		assert.deepEqual((await ben.configure(benSettings)).settings, benSettings);
+		assert.deepEqual((await ann.status()).settings, annSettings);
+		assert.deepEqual((await ben.status()).settings, benSettings);
+	});
+
+	it("keeps the status when the same subscription is subscribed again", async () => {
+		const ann = await signedIn("Ann");
+		const subscription = subscriptionAt(ENDPOINT);
+		const body = { device: DEVICE, subscription };
+		await ann.post("subscribe", body);
+		await ann.configure({ finished: false, needsInput: true, failed: false });
+		const before = await ann.status();
+		const again = await ann.post("subscribe", body);
+		assert.equal(again.status, 200);
+		const after = (await again.json()) as PushStatus;
+		assert.equal(after.subscribed, before.subscribed);
+		assert.equal(after.publicKey, before.publicKey);
+		assert.deepEqual(after.settings, before.settings);
+		assert.equal(after.lastSentAt, before.lastSentAt);
+		assert.equal(after.lastError, before.lastError);
+		assert.ok(after.serverTime >= before.serverTime);
+	});
 });
 
 it("keeps the key pair and the subscriptions across a restart", async () => {
@@ -196,7 +322,7 @@ it("added to a running Pi, turned off and on: its routes come and go, Pi's worke
 		const gone = async () => {
 			for (const path of ["sw.js", `status?device=${DEVICE}`])
 				assert.match((await ann.ask(path)).headers.get("content-type") ?? "", /^text\/html/, path);
-			for (const path of ["subscribe", "unsubscribe", "test"])
+			for (const path of ["subscribe", "unsubscribe", "settings", "viewing", "test"])
 				assert.equal((await ann.post(path, { device: DEVICE })).status, 404, path);
 		};
 		await gone();

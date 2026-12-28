@@ -8,7 +8,7 @@ import { type AddressInfo, connect } from "node:net";
 import { it, type TestContext } from "node:test";
 import webPush from "web-push";
 import type { Address } from "../endpoint.ts";
-import { type Sending, sendTest, TEST_PAYLOAD } from "../send.ts";
+import { RETRY_DELAYS_MS, type Sending, sendMessage, sendTest, TEST_PAYLOAD } from "../send.ts";
 
 const { generateVAPIDKeys, sendNotification } = webPush;
 const KEYS = generateVAPIDKeys();
@@ -71,6 +71,20 @@ it("hands web-push the fixed payload, this pair and a short time to live", async
 	assert.equal(options.vapidDetails.privateKey, KEYS.privateKey);
 });
 
+it("sends the message's own payload and time to live", async () => {
+	const calls: Parameters<typeof sendNotification>[] = [];
+	const send: typeof sendNotification = async (...args) => {
+		calls.push(args);
+		return { statusCode: 201 };
+	};
+	const message = { payload: JSON.stringify({ title: "Done", body: "It finished." }), ttl: 1234 };
+	assert.deepEqual(await sendMessage({ send, resolve }, SUBSCRIPTION, message, KEYS), { kind: "sent" });
+	assert.equal(calls.length, 1);
+	const [, payload, options] = calls[0]!;
+	assert.equal(payload, message.payload);
+	assert.equal(options.TTL, message.ttl);
+});
+
 it("sends an encrypted, signed request the push service takes", async (t) => {
 	const { requests, sending } = await pushService(t, (_request, response) => response.writeHead(201).end());
 	assert.deepEqual(await sendTest(sending, SUBSCRIPTION, KEYS), { kind: "sent" });
@@ -111,6 +125,33 @@ it("says a refusal's status, never the service's own words", async (t) => {
 	const { error } = outcome as { readonly error: string };
 	assert.match(error, /HTTP 403/);
 	safe(error);
+});
+
+for (const status of [429, 500, 503])
+	it(`gives a ${status} answer a send to try again`, async (t) => {
+		const { sending } = await pushService(t, (_request, response) => response.writeHead(status).end("secret words"));
+		const outcome = await sendTest(sending, SUBSCRIPTION, KEYS);
+		assert.deepEqual(outcome, {
+			kind: "failed",
+			error: `The push service push.example.com refused the notification (HTTP ${status}).`,
+			again: true,
+		});
+		safe(JSON.stringify(outcome));
+	});
+
+for (const status of [400, 403, 413])
+	it(`takes a ${status} answer as final`, async (t) => {
+		const { sending } = await pushService(t, (_request, response) => response.writeHead(status).end("secret words"));
+		const outcome = await sendTest(sending, SUBSCRIPTION, KEYS);
+		assert.deepEqual(outcome, {
+			kind: "failed",
+			error: `The push service push.example.com refused the notification (HTTP ${status}).`,
+		});
+		safe(JSON.stringify(outcome));
+	});
+
+it("waits one, two and four seconds before retrying an alert", () => {
+	assert.deepEqual(RETRY_DELAYS_MS, [1000, 2000, 4000]);
 });
 
 it("gives up on a service that never ends its answer", async (t) => {

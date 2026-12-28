@@ -7,6 +7,7 @@ import { afterEach, beforeEach, it } from "node:test";
 import { BACKGROUND_CONTEXT as context, defineFacet } from "@earendil-works/pi-roam/v1";
 import { person, type TestServer, testServer } from "@earendil-works/pi-roam/v1/testing";
 import type webPush from "web-push";
+import { serveAlerts } from "../alerts.ts";
 import { servePush } from "../push.ts";
 import { serveRoutes } from "../routes.ts";
 import { TEST_PAYLOAD } from "../send.ts";
@@ -39,6 +40,7 @@ beforeEach(async () => {
 				return service(...args);
 			},
 		});
+		serveAlerts(host);
 		serveRoutes(host);
 	});
 	server = await testServer({ facets: [{ name: "web-push", facet }] }, context);

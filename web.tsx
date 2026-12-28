@@ -1,23 +1,29 @@
-// The plugin on the page: the Web Push app, with this device's state and its three buttons, and a row in Settings
-// ("This Pi") that opens it.
+// The plugin on the page: the Web Push app, with this device's state, its buttons and the alerts it takes, a row in
+// Settings ("This Pi") that opens it, and what runs on every page (`page-hold.tsx`).
 
 import { Button, Container, Heading, Stack, Text } from "@earendil-works/elanor-react";
-import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
+import { type Context, defineFacet, Translations } from "@earendil-works/pi-roam/v1";
 import {
 	appView,
 	ChatBubbleIcon,
 	ErrorLine,
 	homePath,
 	PiSettings,
+	pageHold,
+	RowList,
+	SwitchRow,
 	useAction,
 	useLinkHref,
+	useMe,
 	useMessages,
 	ValueRow,
 } from "@earendil-works/pi-roam/v1/web";
+import { SessionParts } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useCallback, useEffect, useState } from "react";
-import { WebPushApp } from "./contract.ts";
-import { type DeviceView, disableDevice, enableDevice, readDevice, sendTestToDevice } from "./device.ts";
+import { type DeviceSettings, WebPushApp } from "./contract.ts";
+import { type DeviceView, disableDevice, enableDevice, readDevice, sendTestToDevice, setAlerts } from "./device.ts";
 import { messages } from "./messages.ts";
+import { ViewingMark, WebPushHold } from "./page-hold.tsx";
 import { webPushPlugin } from "./plugin.ts";
 import { offersOf, pushStateOf } from "./state.ts";
 
@@ -32,6 +38,8 @@ export default defineFacet((_host, self) => {
 	self.contribute(PiSettings, [
 		{ slot: "this-pi", part: webPushPlugin.id("settings"), order: 13, component: WebPushSettingRow },
 	]);
+	pageHold(self, WebPushHold);
+	self.contribute(SessionParts, [{ slot: "header", part: webPushPlugin.id("viewing"), component: ViewingMark }]);
 });
 
 const STATE_TEXT = {
@@ -47,6 +55,13 @@ const ABOUT_TEXT = {
 	off: "aboutOff",
 	on: "aboutOn",
 } as const;
+
+/** The alerts' switches, in the order shown. */
+const ALERTS = [
+	{ setting: "finished", label: "alertFinished", hint: "alertFinishedHint" },
+	{ setting: "needsInput", label: "alertNeedsInput", hint: "alertNeedsInputHint" },
+	{ setting: "failed", label: "alertFailed", hint: "alertFailedHint" },
+] as const;
 
 /** This device as last read: at the mount, and at each `refresh`; `undefined` until the first read answered. */
 function useDevice(): {
@@ -102,17 +117,24 @@ export function WebPushAppView() {
 	);
 }
 
-/** This device's state, the buttons it offers and how the last test ended; each press reads the device again. */
+/** This device's state, the buttons it offers, the alerts it takes and how the last send ended; each press reads it again. */
 function DevicePanel({ device, refresh }: { readonly device: DeviceView; readonly refresh: () => Promise<void> }) {
 	const { t } = useMessages(messages);
 	const action = useAction();
 	const { facts, status } = device;
 	const state = pushStateOf(facts);
 	const offers = offersOf(facts);
-	const press = async (call: typeof enableDevice) => {
-		const result = await action.run(call);
-		if (result.kind !== "busy") await refresh();
-	};
+	const me = useMe();
+	const person = me?.kind === "person" ? me.person : undefined;
+	// Pending until the device is read again: a switch writes the others as they are shown.
+	const press = (call: (ctx: Context) => Promise<void>) =>
+		action.run(async (ctx) => {
+			try {
+				await call(ctx);
+			} finally {
+				await refresh();
+			}
+		});
 	return (
 		<Stack data-web-push-state={state} gap="small">
 			<Heading level={2}>{t(STATE_TEXT[state])}</Heading>
@@ -121,9 +143,9 @@ function DevicePanel({ device, refresh }: { readonly device: DeviceView; readonl
 				{offers.enable ? (
 					<Button
 						data-web-push-enable=""
-						disabled={action.pending}
+						disabled={action.pending || person === undefined}
 						hierarchy="primary"
-						onClick={() => void press(enableDevice)}
+						onClick={() => person !== undefined && void press((ctx) => enableDevice(person, ctx))}
 					>
 						{t("enable")}
 					</Button>
@@ -149,6 +171,13 @@ function DevicePanel({ device, refresh }: { readonly device: DeviceView; readonl
 					</Button>
 				) : null}
 			</Stack>
+			{state === "on" && status !== undefined ? (
+				<AlertSwitches
+					disabled={action.pending}
+					onChange={(settings) => void press((ctx) => setAlerts(settings, ctx))}
+					settings={status.settings}
+				/>
+			) : null}
 			{status?.lastSentAt != null ? (
 				<Text data-web-push-last-sent="">{t("lastSent", status.lastSentAt)}</Text>
 			) : null}
@@ -158,6 +187,37 @@ function DevicePanel({ device, refresh }: { readonly device: DeviceView; readonl
 				</div>
 			) : null}
 			<ErrorLine text={action.error} />
+		</Stack>
+	);
+}
+
+/** Which alerts this device takes: a switch each, every one written at once. */
+function AlertSwitches({
+	settings,
+	disabled,
+	onChange,
+}: {
+	readonly settings: DeviceSettings;
+	readonly disabled: boolean;
+	readonly onChange: (settings: DeviceSettings) => void;
+}) {
+	const { t } = useMessages(messages);
+	return (
+		<Stack gap="xxSmall">
+			<Heading level={3}>{t("alerts")}</Heading>
+			<RowList>
+				{ALERTS.map(({ setting, label, hint }) => (
+					<SwitchRow
+						checked={settings[setting]}
+						data={{ "data-web-push-alert": setting }}
+						description={t(hint)}
+						disabled={disabled}
+						key={setting}
+						label={t(label)}
+						onChange={(on) => onChange({ ...settings, [setting]: on })}
+					/>
+				))}
+			</RowList>
 		</Stack>
 	);
 }

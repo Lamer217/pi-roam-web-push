@@ -16,7 +16,7 @@ export const messages = webPushPlugin.messages({
 	en: {
 		appTitle: "Web Push",
 		appDescription:
-			"Turn on notifications for this device, then send it a test. Nothing else sends notifications yet.",
+			"Get a notification on this device when a session you started or wrote in finishes, needs you or fails while you aren't looking at it.",
 		reading: "Checking this device…",
 		stateUnsupported: "Unsupported",
 		stateBlocked: "Blocked",
@@ -32,6 +32,13 @@ export const messages = webPushPlugin.messages({
 		enable: "Enable on this device",
 		sendTest: "Send test notification to this device",
 		disable: "Disable on this device",
+		alerts: "Alerts on this device",
+		alertFinished: "Finished",
+		alertFinishedHint: "Pi answered, and nothing in the session works any more.",
+		alertNeedsInput: "Needs your input",
+		alertNeedsInputHint: "Pi asks a question or for an approval.",
+		alertFailed: "Failed",
+		alertFailedHint: "Pi's run ended with an error. One you stopped sends nothing.",
 		lastSent: (time: number) => `Last test sent ${formatTime(time, SENT)}.`,
 		lastError: (why: string) => `Last send failed: ${why}`,
 		permissionDenied: "The browser blocked notifications for this address.",

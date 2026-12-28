@@ -1,7 +1,7 @@
 {
 	"name": "pi-roam-web-push",
-	"version": "0.1.0",
-	"description": "A minimal proof that Web Push works from a Pi Roam plugin: turn notifications on for this device and send a test one.",
+	"version": "0.2.0",
+	"description": "Notifications on your devices when a session you started or wrote in finishes, needs your input or fails while you aren't looking at it.",
 	"keywords": [
 		"pi-roam-plugin"
 	],

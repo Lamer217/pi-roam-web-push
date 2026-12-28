@@ -1,7 +1,17 @@
 // The plugin as a Pi has it: a folder with its runtime dependencies in its own `node_modules`, which a plugin build
 // bundles, and Pi Roam outside of it. Tested in place, Pi Roam is this repository's own dev dependency, and a build
 // takes its contract files (`/v1/server/secrets`) for a package's, which it refuses.
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import {
+	cpSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { after } from "node:test";
@@ -15,6 +25,45 @@ export function pluginCopy(): string {
 	after(() => rmSync(copy, { recursive: true, force: true }));
 	copyPluginTo(copy);
 	return copy;
+}
+
+/**
+ * A copy with the worker facet alone, for a test that serves the server's parts itself, with a transport of its own in
+ * the network's place.
+ */
+export function workerCopy(): string {
+	const copy = pluginCopy();
+	for (const facet of ["server.ts", "web.tsx"]) rmSync(join(copy, facet));
+	return copy;
+}
+
+/** One notification a `spiedCopy` handed to its push service: to which endpoint, and its payload. */
+export type Spied = { readonly endpoint: string; readonly payload: string };
+
+/** What the push service of a `spiedCopy` answers each notification: an HTTP status. */
+export type Service = { answers: () => Promise<number> };
+
+/** A copy whole but for the network: its server facet hands every notification to `spied` in this process. */
+export function spiedCopy(): { readonly plugin: string; readonly spied: Spied[]; readonly service: Service } {
+	const plugin = pluginCopy();
+	const spied: Spied[] = [];
+	const service: Service = { answers: async () => 201 };
+	const key = `web-push.spied:${plugin}`;
+	const send = async ({ endpoint }: { readonly endpoint: string }, payload: string) => {
+		spied.push({ endpoint, payload });
+		const statusCode = await service.answers();
+		if (statusCode < 300) return { statusCode };
+		throw Object.assign(new Error("Received unexpected response code"), { statusCode });
+	};
+	Object.assign(globalThis, { [key]: send });
+	after(() => void Reflect.deleteProperty(globalThis, key));
+	const facet = readFileSync(join(plugin, "server.ts"), "utf8");
+	const sending = `{
+		resolve: async () => [{ address: "142.250.74.74", family: 4 }],
+		send: (globalThis as never)[${JSON.stringify(key)}],
+	}`;
+	writeFileSync(join(plugin, "server.ts"), facet.replace("servePush(host)", `servePush(host, ${sending})`));
+	return { plugin, spied, service };
 }
 
 /** Copies the plugin's own files and its runtime dependencies into folder `to`, made if missing. */

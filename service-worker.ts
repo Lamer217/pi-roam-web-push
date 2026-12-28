@@ -1,7 +1,25 @@
 // The plugin's service worker, as the script `/x/web-push/sw.js` serves. Its scope holds no page, so it takes no fetch and
-// leaves Pi's own worker at `/` alone: it only shows a push and answers its click.
+// leaves Pi's own worker at `/` alone: it shows a push, answers its click and keeps the subscription alive.
+//
+// Of a push it takes a title, a line and a session's id; an address it makes itself, so no payload leads anywhere else. A
+// click on an open Pi goes there inside the page, which keeps its drafts: the page's plugin moves it (`page-hold.tsx`).
 
-export const SERVICE_WORKER = `self.addEventListener("install", () => self.skipWaiting());
+import { OPEN_SESSION, SUBSCRIPTION_CHANGED, UUID_PATTERN } from "./contract.ts";
+
+/** The script, subscribing with the server's VAPID `publicKey` (base64url) where the browser dropped a subscription. */
+export const serviceWorker = (publicKey: string): string => `const PUBLIC_KEY = ${JSON.stringify(publicKey)};
+const SESSION = new RegExp(${JSON.stringify(UUID_PATTERN)});
+
+const sessionOf = (data) =>
+	typeof data?.session === "string" && SESSION.test(data.session) ? data.session : undefined;
+
+// Only windows of this origin are listed. A frame inside one is no window of its own.
+const windows = async () =>
+	(await self.clients.matchAll({ type: "window", includeUncontrolled: true })).filter(
+		(client) => client.frameType === "top-level",
+	);
+
+self.addEventListener("install", () => self.skipWaiting());
 
 self.addEventListener("push", (event) => {
 	let shown = {};
@@ -12,17 +30,45 @@ self.addEventListener("push", (event) => {
 	}
 	const title = typeof shown?.title === "string" ? shown.title : "Pi Roam";
 	const body = typeof shown?.body === "string" ? shown.body : "";
-	event.waitUntil(self.registration.showNotification(title, { body, tag: "web-push.test" }));
+	const session = sessionOf(shown);
+	event.waitUntil(
+		self.registration.showNotification(
+			title,
+			session === undefined
+				? { body, tag: "web-push.test" }
+				: { body, tag: "web-push.session:" + session, renotify: true, data: { session } },
+		),
+	);
 });
 
 self.addEventListener("notificationclick", (event) => {
 	event.notification.close();
+	const session = sessionOf(event.notification.data);
 	event.waitUntil(
 		(async () => {
-			// Only windows of this origin are listed. A frame inside one is not a window to focus.
-			const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-			const pi = windows.find((client) => client.frameType === "top-level");
-			await (pi === undefined ? self.clients.openWindow("/") : pi.focus());
+			const open = await windows();
+			const pi = open.find((client) => client.focused) ?? open[0];
+			if (pi === undefined) {
+				await self.clients.openWindow(session === undefined ? "/" : "/at/w/" + session);
+				return;
+			}
+			if (session !== undefined) pi.postMessage({ type: ${JSON.stringify(OPEN_SESSION)}, session });
+			await pi.focus();
+		})(),
+	);
+});
+
+self.addEventListener("pushsubscriptionchange", (event) => {
+	event.waitUntil(
+		(async () => {
+			const push = self.registration.pushManager;
+			if ((await push.getSubscription()) === null) {
+				const text = atob(PUBLIC_KEY.replaceAll("-", "+").replaceAll("_", "/"));
+				const applicationServerKey = Uint8Array.from(text, (char) => char.charCodeAt(0));
+				await push.subscribe({ userVisibleOnly: true, applicationServerKey });
+			}
+			// Only a page is signed in: it tells the server, now or when Pi is opened next.
+			for (const client of await windows()) client.postMessage({ type: ${JSON.stringify(SUBSCRIPTION_CHANGED)} });
 		})(),
 	);
 });

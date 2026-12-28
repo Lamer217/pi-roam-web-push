@@ -13,32 +13,46 @@ import {
 	type Static,
 } from "@earendil-works/pi-roam/v1";
 import { Http, type HttpRequest, type HttpResponse, PersonsRemoved } from "@earendil-works/pi-roam/v1/server";
+import { SessionRemoved } from "@earendil-works/pi-roam/v1/server/sessions";
+import { Alerts } from "./alerts.ts";
 import {
 	Device,
 	DeviceBody,
+	SETTINGS_PATH,
+	SettingsBody,
 	STATUS_PATH,
 	SUBSCRIBE_PATH,
 	SubscribeBody,
 	TEST_PATH,
 	UNSUBSCRIBE_PATH,
+	VIEWING_PATH,
+	ViewingBody,
 	WORKER_PATH,
 } from "./contract.ts";
 import { EndpointError, endpointOf } from "./endpoint.ts";
 import { webPushPlugin } from "./plugin.ts";
 import { Push } from "./push.ts";
-import { SERVICE_WORKER } from "./service-worker.ts";
+import { serviceWorker } from "./service-worker.ts";
 
 /** The largest body read, in bytes: a subscription with the longest endpoint fits twice. */
 const BODY_MAX = 8 * 1024;
 
-/** Serves the routes on `host`, and forgets removed persons. */
+/** Serves the routes on `host`, and forgets removed persons and sessions. */
 export function serveRoutes(host: FacetHost<PiRoamPrincipal>): void {
 	contribute(host, webPushPlugin.id("routes"), (self) => {
 		const push = self.get(Push, {});
-		self.contribute(PersonsRemoved, async (persons, ctx) => void (await push.forget({ persons: [...persons] }, ctx)));
+		const alerts = self.get(Alerts, {});
+		self.contribute(PersonsRemoved, async (persons, ctx) => {
+			await push.forget({ persons: [...persons] }, ctx);
+			await alerts.forgetPersons({ persons: [...persons] }, ctx);
+		});
+		self.contribute(SessionRemoved, async (session, ctx) => void (await alerts.forgetSession({ session }, ctx)));
 		self.contribute(Http, {
 			routes: {
-				[`GET ${WORKER_PATH}`]: { public: true, handler: async () => WORKER },
+				[`GET ${WORKER_PATH}`]: {
+					public: true,
+					handler: async (_request, ctx) => script(await push.publicKey({}, ctx)),
+				},
 				[`GET ${STATUS_PATH}`]: asPerson(async (person, request, ctx) => {
 					const device = checked(Device, request.query.get("device"));
 					return json(await push.status({ person, device }, ctx));
@@ -48,6 +62,15 @@ export function serveRoutes(host: FacetHost<PiRoamPrincipal>): void {
 					// Kept as the URL parser reads it: what is judged is what is sent to.
 					const { href: endpoint } = endpointOf(subscription.endpoint);
 					return json(await push.subscribe({ person, device, subscription: { ...subscription, endpoint } }, ctx));
+				}),
+				[`POST ${SETTINGS_PATH}`]: asPerson(async (person, request, ctx) => {
+					const { device, ...settings } = checked(SettingsBody, await request.json(BODY_MAX));
+					return json(await push.configure({ person, device, settings }, ctx));
+				}),
+				[`POST ${VIEWING_PATH}`]: asPerson(async (person, request, ctx) => {
+					// Any session: what a person says they see only quiets their own alerts.
+					const viewing = checked(ViewingBody, await request.json(BODY_MAX));
+					return json(await alerts.viewing({ person, viewing }, ctx));
 				}),
 				[`POST ${UNSUBSCRIBE_PATH}`]: asPerson(async (person, request, ctx) => {
 					const { device } = checked(DeviceBody, await request.json(BODY_MAX));
@@ -64,14 +87,14 @@ export function serveRoutes(host: FacetHost<PiRoamPrincipal>): void {
 }
 
 /**
- * The worker script. Said as `html` with its own type: a `bytes` answer would be an attachment, or carry a `sandbox` CSP
+ * The worker script with the server's public key. Said as `html` with its own type: a `bytes` answer would be an attachment, or carry a `sandbox` CSP
  * under which a worker has no origin.
  */
-const WORKER: HttpResponse = {
+const script = (publicKey: string): HttpResponse => ({
 	kind: "html",
-	body: SERVICE_WORKER,
+	body: serviceWorker(publicKey),
 	headers: { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-cache" },
-};
+});
 
 /** A body or query the route doesn't take; answered 400. */
 class BadRequest extends Error {}

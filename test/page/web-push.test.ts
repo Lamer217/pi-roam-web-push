@@ -14,9 +14,10 @@ import {
 	targetPath,
 	thingsStore,
 } from "@earendil-works/pi-roam/v1/testing";
-import { WebPushApp } from "../../contract.ts";
+import { SUBSCRIPTION_CHANGED, WebPushApp } from "../../contract.ts";
 import { TEST_PAYLOAD } from "../../send.ts";
-import { subscriptionAt } from "../client.ts";
+import { rowsOf } from "../alerts-world.ts";
+import { asking, subscriptionAt } from "../client.ts";
 import { pluginCopy } from "../plugin-copy.ts";
 
 const PLUGIN = pluginCopy();
@@ -34,6 +35,29 @@ const BUTTONS = `[...document.querySelectorAll("[data-web-push-state] button")]
 const ENABLE = "Enable on this device";
 const SEND = "Send test notification to this device";
 const DISABLE = "Disable on this device";
+
+/**
+ * A stand-in for the browser's push subscription that outlives the page, as a real one does: at the endpoint the page's
+ * storage names under `test.endpoint`, `first` until then.
+ */
+const keptSubscription = (first: string) => `{
+	const kept = async () => {
+		const key = localStorage.getItem("test.key");
+		if (key === null) return null;
+		const endpoint = localStorage.getItem("test.endpoint") ?? ${JSON.stringify(first)};
+		return {
+			endpoint,
+			options: { applicationServerKey: Uint8Array.from(JSON.parse(key)).buffer },
+			toJSON: () => ({ ...${JSON.stringify(subscriptionAt(first))}, endpoint }),
+			unsubscribe: async () => { localStorage.removeItem("test.key"); return true; },
+		};
+	};
+	PushManager.prototype.getSubscription = kept;
+	PushManager.prototype.subscribe = async ({ applicationServerKey }) => {
+		localStorage.setItem("test.key", JSON.stringify([...applicationServerKey]));
+		return kept();
+	};
+}`;
 
 describe("the Web Push app", { skip: BROWSER_SKIP }, () => {
 	let page: OpenedPage;
@@ -143,6 +167,65 @@ describe("the Web Push app", { skip: BROWSER_SKIP }, () => {
 		assert.deepEqual(await page.browser.evaluate(BUTTONS), [ENABLE]);
 		assert.equal(await page.browser.evaluate("document.querySelector('[data-web-push-last-error]') === null"), true);
 		assert.deepEqual(await page.browser.evaluate(WORKERS), [base()]);
+	});
+
+	it("shows a switch per alert, all on for a device just enabled, and keeps each turned", async () => {
+		await open("granted", keptSubscription("https://push.invalid/send/device"));
+		await shows("off");
+		await page.browser.click("[data-web-push-enable]");
+		await shows("on");
+		const switches = `[...document.querySelectorAll("[data-web-push-alert]")].map((one) =>
+			[one.dataset.webPushAlert, one.getAttribute("aria-checked")])`;
+		assert.deepEqual(await page.browser.evaluate(switches), [
+			["finished", "true"],
+			["needsInput", "true"],
+			["failed", "true"],
+		]);
+		await page.browser.click('[data-web-push-alert="needsInput"]');
+		await page.browser.wait(
+			`document.querySelector('[data-web-push-alert="needsInput"]')?.getAttribute("aria-checked") === "false"`,
+		);
+		await page.browser.reload();
+		await shows("on");
+		assert.deepEqual(await page.browser.evaluate(switches), [
+			["finished", "true"],
+			["needsInput", "false"],
+			["failed", "true"],
+		]);
+	});
+
+	it("tells the server of a subscription the browser changed, but only of a device its person enabled", async () => {
+		await open("granted", keptSubscription("https://push.invalid/send/first"));
+		await shows("off");
+		await page.browser.click("[data-web-push-enable]");
+		await shows("on");
+		const endpoints = () => rowsOf(page.server.dataDir, "subscriptions").map(({ endpoint }) => endpoint);
+		assert.deepEqual(endpoints(), ["https://push.invalid/send/first"]);
+
+		// Changed while no page was open: the next one tells.
+		await page.browser.evaluate(`localStorage.setItem("test.endpoint", "https://push.invalid/send/second")`);
+		await page.browser.reload();
+		const synced = `localStorage.getItem("web-push.synced.${page.as.person}")`;
+		await page.browser.wait(`${synced} === "https://push.invalid/send/second"`);
+		assert.deepEqual(endpoints(), ["https://push.invalid/send/second"]);
+
+		// Changed under an open page: the worker's word is enough.
+		await page.browser.evaluate(`(() => {
+			localStorage.setItem("test.endpoint", "https://push.invalid/send/third");
+			navigator.serviceWorker.dispatchEvent(
+				new MessageEvent("message", { data: { type: ${JSON.stringify(SUBSCRIPTION_CHANGED)} } }),
+			);
+		})()`);
+		await page.browser.wait(`${synced} === "https://push.invalid/send/third"`);
+		assert.deepEqual(endpoints(), ["https://push.invalid/send/third"]);
+
+		// The browser's subscription of a person who enabled nothing, as another person's in this browser is.
+		const device = await page.browser.evaluate<string>(`localStorage.getItem("web-push.device")`);
+		await asking(page.server, page.as).unsubscribe(device);
+		await page.browser.evaluate(`localStorage.setItem("test.endpoint", "https://push.invalid/send/fourth")`);
+		await page.browser.reload();
+		await page.browser.wait(`${synced} === "https://push.invalid/send/fourth"`);
+		assert.deepEqual(endpoints(), []);
 	});
 
 	it("shows the test a push brings", async () => {

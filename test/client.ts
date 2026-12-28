@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import type { PagePerson, TestServer } from "@earendil-works/pi-roam/v1/testing";
 import webPush from "web-push";
-import type { PushStatus, TestAnswer } from "../contract.ts";
+import type { DeviceSettings, PushStatus, TestAnswer, ViewingBody } from "../contract.ts";
 
 export const DEVICE = "0b7f9a52-6f0e-4c0e-9d5e-3f1f4f6f2a10";
 
@@ -37,6 +37,9 @@ export function asking(server: TestServer, person: PagePerson) {
 		subscribe: async (endpoint = ENDPOINT, device = DEVICE) =>
 			answered<PushStatus>(await post("subscribe", { device, subscription: subscriptionAt(endpoint) })),
 		unsubscribe: async (device = DEVICE) => answered<PushStatus>(await post("unsubscribe", { device })),
+		configure: async (settings: DeviceSettings, device = DEVICE) =>
+			answered<PushStatus>(await post("settings", { device, ...settings })),
+		viewing: async (viewing: ViewingBody) => answered<null>(await post("viewing", viewing)),
 		test: async (device = DEVICE) => answered<TestAnswer>(await post("test", { device })),
 	};
 }

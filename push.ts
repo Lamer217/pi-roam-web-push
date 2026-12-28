@@ -1,15 +1,17 @@
-// The plugin's data and its sends (`Push`, server only): each person's subscriptions by device, how the last test to each
-// ended, and the VAPID key pair. The pair is made once; its private half is kept only in Pi's Secrets, its public half and
+// The devices and the sends to them (`Push`, server only): each person's subscriptions by device with the alerts each
+// takes, how the last send to each ended, and the VAPID key pair. The pair is made once; its private half is kept only in Pi's Secrets, its public half and
 // the secret's token here. `Push` checks no caller: the routes hand it the signed-in person.
 
 import {
 	arr,
 	awaitWithContext,
 	BACKGROUND_CONTEXT,
+	bool,
 	type ColumnsOf,
 	type Context,
 	EpochMs,
 	epochNow,
+	eq,
 	type FacetHost,
 	inArray,
 	method,
@@ -17,6 +19,7 @@ import {
 	opt,
 	PersonId,
 	type PiRoamPrincipal,
+	query,
 	type RowOf,
 	reportError,
 	str,
@@ -27,10 +30,27 @@ import {
 import { OneThing, thingServer } from "@earendil-works/pi-roam/v1/server";
 import { Secrets, withSecret } from "@earendil-works/pi-roam/v1/server/secrets";
 import webPush from "web-push";
-import { Device, PushStatus, SigningKeyKind, Subscription, TestAnswer } from "./contract.ts";
+import {
+	ALL_ON,
+	AlertKind,
+	Device,
+	DeviceSettings,
+	PushStatus,
+	SigningKeyKind,
+	Subscription,
+	TestAnswer,
+} from "./contract.ts";
 import { systemResolve } from "./endpoint.ts";
 import { webPushPlugin } from "./plugin.ts";
-import { type Sending, type SendOutcome, sendTest } from "./send.ts";
+import {
+	ALERT_TTL_SECONDS,
+	type Message,
+	type Sending,
+	type SendOutcome,
+	sendMessage,
+	sendTest,
+	type VapidKeys,
+} from "./send.ts";
 
 /** One person's one device. */
 const Target = { person: PersonId, device: Device };
@@ -43,13 +63,25 @@ export const Push = webPushPlugin.local("push", {
 	version: 1,
 	params: {},
 	members: {
+		/** The VAPID public key, base64url: what a browser subscribes with. */
+		publicKey: method(obj({}), str()),
 		status: method(obj(Target), PushStatus),
-		/** Keeps `subscription` as the device's one, in place of an earlier one and what was said of it. */
+		/**
+		 * Keeps `subscription` as the device's one, in place of an earlier one and what was said of it; the same one again
+		 * changes nothing.
+		 */
 		subscribe: method(obj({ ...Target, subscription: Subscription }), PushStatus),
+		/** Sets which alerts the device takes; nothing for one without a subscription. */
+		configure: method(obj({ ...Target, settings: DeviceSettings }), PushStatus),
 		/** Forgets the device; safe to repeat. */
 		unsubscribe: method(obj(Target), PushStatus),
 		/** Sends the fixed test to the device and keeps how it ended. */
 		test: method(obj(Target), TestAnswer),
+		/**
+		 * Sends an alert's `payload` once to each device of `person` that takes alerts of `kind` (only to those of
+		 * `devices`, where given), and answers the devices whose push service failed for now.
+		 */
+		alert: method(obj({ person: PersonId, kind: AlertKind, payload: str(), devices: opt(arr(Device)) }), arr(Device)),
 		/** Forgets every device of `persons`; safe to repeat. */
 		forget: method(obj({ persons: arr(PersonId) })),
 	},
@@ -61,12 +93,28 @@ const Subscriptions = webPushPlugin.table("subscriptions", {
 	key: ["person", "device"],
 });
 
-/** How the last test to a device ended. Apart from the subscription, as an expired one goes and its error stays. */
+/** Which alerts a device takes, once someone changed it; without a row it takes all (`ALL_ON`). */
+const Settings = webPushPlugin.table("device-settings", {
+	version: 1,
+	columns: { ...TargetColumns, finished: bool(), needsInput: bool(), failed: bool() },
+	key: ["person", "device"],
+});
+
+/**
+ * How the sends to a device ended: when the last test arrived, and why the last send of any kind failed (none once one
+ * got through). Apart from the subscription, as an expired one goes and its error stays.
+ */
 const Sends = webPushPlugin.table("sends", {
 	version: 1,
 	columns: { ...TargetColumns, lastSentAt: opt(EpochMs), lastError: opt(str()) },
 	key: ["person", "device"],
 });
+
+/** The most devices of one person an alert goes to. */
+const DEVICES_MAX = 100;
+
+/** The column that says whether a device takes alerts of a kind. */
+const SETTING = { finished: "finished", needs_input: "needsInput", failed: "failed" } as const;
 
 /** The key pair, by the thing its secret is bound to: the public half, and the token of the private one in Secrets. */
 const SigningKeys = webPushPlugin.table("signing-keys", {
@@ -84,6 +132,7 @@ export function servePush(
 	host.serve(Push, (_params, self) => {
 		const subscriptions = self.table(Subscriptions);
 		const sends = self.table(Sends);
+		const settings = self.table(Settings);
 		const signingKeys = self.table(SigningKeys);
 		const secrets = self.get(Secrets, {});
 		const seeded = self.get(OneThing, { kind: SigningKeyKind.name });
@@ -128,6 +177,12 @@ export function servePush(
 			return row;
 		};
 
+		const settingsOf = async ({ person, device }: Target, tx: Tx): Promise<DeviceSettings> => {
+			const row = await tx.get(settings, { person, device });
+			if (row === undefined) return ALL_ON;
+			return { finished: row.finished, needsInput: row.needsInput, failed: row.failed };
+		};
+
 		/** The device's status after `change`, both in one transaction. */
 		const statusAfter = async (
 			{ person, device }: Target,
@@ -142,6 +197,7 @@ export function servePush(
 				return {
 					subscribed: subscription !== undefined,
 					publicKey,
+					settings: await settingsOf({ person, device }, tx),
 					lastSentAt: last?.lastSentAt ?? null,
 					lastError: last?.lastError ?? null,
 					serverTime: epochNow(),
@@ -149,37 +205,82 @@ export function servePush(
 			}, ctx);
 		};
 
-		/** Sends the test to `subscription`, signed with the private key read for this send only. */
-		const send = async (subscription: RowOf<ColumnsOf<typeof Subscriptions>>, ctx: Context): Promise<SendOutcome> => {
-			const { endpoint, p256dh, auth } = subscription;
+		/** Runs one `send` to `subscription`, signed with the private key read for this send only. */
+		const signed = async (
+			{ endpoint, p256dh, auth }: RowOf<ColumnsOf<typeof Subscriptions>>,
+			send: (subscription: Pick<Subscription, "endpoint" | "keys">, keys: VapidKeys) => Promise<SendOutcome>,
+			ctx: Context,
+		): Promise<SendOutcome> => {
 			const { thing, token, publicKey } = await signingKey(ctx);
 			try {
 				return await withSecret(
 					secrets,
 					{ thing, token },
 					(value) =>
-						sendTest(
-							sending,
+						send(
 							{ endpoint, keys: { p256dh, auth } },
 							{ publicKey, privateKey: new TextDecoder().decode(value) },
 						),
 					ctx,
 				);
 			} catch (error) {
-				// `sendTest` never rejects: Secrets did. The pair stays, as every subscription is bound to it.
+				// A send never rejects: Secrets did. The pair stays, as every subscription is bound to it.
 				reportError("web-push: the signing key can't be read", error, ctx);
 				return { kind: "failed", error: "Pi can't read its Web Push signing key." };
 			}
 		};
 
+		/** Keeps how a send to `subscription` ended; `testedAt` is when a test that arrived was sent. */
+		const record = async (
+			{ person, device, endpoint }: RowOf<ColumnsOf<typeof Subscriptions>>,
+			outcome: SendOutcome,
+			testedAt: EpochMs | undefined,
+			tx: Tx,
+		): Promise<void> => {
+			const now = await tx.get(subscriptions, { person, device });
+			// Disabled or subscribed anew while the send was out: its end says nothing of the device now.
+			if (now?.endpoint !== endpoint) return;
+			const last = await tx.get(sends, { person, device });
+			const lastError = outcome.kind === "sent" ? undefined : outcome.error;
+			if (testedAt === undefined && last?.lastError === lastError && outcome.kind !== "expired") return;
+			tx.put(sends, { person, device, lastSentAt: testedAt ?? last?.lastSentAt, lastError });
+			if (outcome.kind === "expired") tx.delete(subscriptions, { person, device });
+		};
+
+		/** Sends `message` to `subscription`'s device if it takes alerts of `kind`; whether to try it again later. */
+		const alertDevice = async (
+			subscription: RowOf<ColumnsOf<typeof Subscriptions>>,
+			kind: AlertKind,
+			message: Message,
+			ctx: Context,
+		): Promise<boolean> => {
+			const takes = await self.tx((tx) => settingsOf(subscription, tx), ctx);
+			if (!takes[SETTING[kind]]) return false;
+			const outcome = await signed(subscription, (to, keys) => sendMessage(sending, to, message, keys), ctx);
+			await self.tx((tx) => record(subscription, outcome, undefined, tx), ctx);
+			return outcome.kind === "failed" && outcome.again === true;
+		};
+
 		return {
+			publicKey: async (_args, ctx) => (await signingKey(ctx)).publicKey,
 			status: (target, ctx) => statusAfter(target, () => {}, ctx),
 			subscribe: ({ person, device, subscription: { endpoint, keys } }, ctx) =>
 				statusAfter(
 					{ person, device },
-					(tx) => {
+					async (tx) => {
+						const kept = await tx.get(subscriptions, { person, device });
+						if (kept?.endpoint === endpoint && kept.p256dh === keys.p256dh && kept.auth === keys.auth) return;
 						tx.put(subscriptions, { person, device, endpoint, p256dh: keys.p256dh, auth: keys.auth });
 						tx.delete(sends, { person, device });
+					},
+					ctx,
+				),
+			configure: ({ person, device, settings: { finished, needsInput, failed } }, ctx) =>
+				statusAfter(
+					{ person, device },
+					async (tx) => {
+						if ((await tx.get(subscriptions, { person, device })) === undefined) return;
+						tx.put(settings, { person, device, finished, needsInput, failed });
 					},
 					ctx,
 				),
@@ -189,6 +290,7 @@ export function servePush(
 					(tx) => {
 						tx.delete(subscriptions, { person, device });
 						tx.delete(sends, { person, device });
+						tx.delete(settings, { person, device });
 					},
 					ctx,
 				),
@@ -198,29 +300,28 @@ export function servePush(
 					const status = await statusAfter({ person, device }, () => {}, ctx);
 					return { outcome: "none", error: "This device has no subscription.", status };
 				}
-				const outcome = await send(subscription, ctx);
+				const outcome = await signed(subscription, (to, keys) => sendTest(sending, to, keys), ctx);
+				const testedAt = outcome.kind === "sent" ? epochNow() : undefined;
 				const status = await statusAfter(
 					{ person, device },
-					async (tx) => {
-						const now = await tx.get(subscriptions, { person, device });
-						// Disabled or subscribed anew while the send was out: its end says nothing of the device now.
-						if (now?.endpoint !== subscription.endpoint) return;
-						if (outcome.kind === "sent") {
-							tx.put(sends, { person, device, lastSentAt: epochNow() });
-							return;
-						}
-						const last = await tx.get(sends, { person, device });
-						tx.put(sends, { person, device, lastSentAt: last?.lastSentAt, lastError: outcome.error });
-						if (outcome.kind === "expired") tx.delete(subscriptions, { person, device });
-					},
+					(tx) => record(subscription, outcome, testedAt, tx),
 					ctx,
 				);
 				return { outcome: outcome.kind, status };
+			},
+			alert: async ({ person, kind, payload, devices }, ctx) => {
+				const mine = query(Subscriptions).where((row) => eq(row.person, person));
+				const { items } = await self.tx((tx) => tx.page(subscriptions, mine, DEVICES_MAX), ctx);
+				const to = devices === undefined ? items : items.filter(({ device }) => devices.includes(device));
+				const message = { payload, ttl: ALERT_TTL_SECONDS };
+				const again = await Promise.all(to.map((subscription) => alertDevice(subscription, kind, message, ctx)));
+				return to.filter((_, index) => again[index]).map(({ device }) => device);
 			},
 			forget: ({ persons }, ctx) =>
 				self.tx((tx) => {
 					tx.deleteWhere(subscriptions, (row) => inArray(row.person, persons));
 					tx.deleteWhere(sends, (row) => inArray(row.person, persons));
+					tx.deleteWhere(settings, (row) => inArray(row.person, persons));
 					return null;
 				}, ctx),
 		};
