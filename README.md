@@ -53,7 +53,8 @@ A notification says the session's title, cut to 40 characters, and one of the th
 question, command or error text is sent, logged or stored, and the title is read only to send it.
 
 **A title is itself often a person's words:** Pi names a session after its first message, up to 100 characters. Rename a
-session whose title should not show on a lock screen. A session with no name of its own shows as "Untitled session".
+session whose title should not show on a lock screen. A session with no name of its own — a title that is empty or only
+whitespace or control characters, or the English stand-in "Session" — shows as "Untitled session".
 
 The push service sees which device gets a message and when; what it says is encrypted to the browser.
 

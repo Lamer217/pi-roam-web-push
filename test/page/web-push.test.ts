@@ -18,7 +18,7 @@ import { SUBSCRIPTION_CHANGED, WebPushApp } from "../../contract.ts";
 import { TEST_PAYLOAD } from "../../send.ts";
 import { rowsOf } from "../alerts-world.ts";
 import { asking, subscriptionAt } from "../client.ts";
-import { pluginCopy } from "../plugin-copy.ts";
+import { pluginCopy, spiedCopy } from "../plugin-copy.ts";
 
 const PLUGIN = pluginCopy();
 const APP = `/?app=${WebPushApp}`;
@@ -68,8 +68,8 @@ describe("the Web Push app", { skip: BROWSER_SKIP }, () => {
 	});
 
 	/** Opens a page whose notification permission is `setting`, on the app once `prepare` ran. */
-	const open = async (setting: "prompt" | "granted" | "denied", prepare?: string) => {
-		page = await openPage({ plugins: [PLUGIN], as: owner, viewport: DESKTOP }, context);
+	const open = async (setting: "prompt" | "granted" | "denied", prepare?: string, plugin = PLUGIN) => {
+		page = await openPage({ plugins: [plugin], as: owner, viewport: DESKTOP }, context);
 		await page.browser.callBrowser("Browser.setPermission", {
 			permission: { name: "notifications" },
 			setting,
@@ -226,6 +226,32 @@ describe("the Web Push app", { skip: BROWSER_SKIP }, () => {
 		await page.browser.reload();
 		await page.browser.wait(`${synced} === "https://push.invalid/send/fourth"`);
 		assert.deepEqual(endpoints(), []);
+	});
+
+	it("does not restore an expired subscription on reload", async () => {
+		const { plugin, service } = spiedCopy();
+		service.answers = async () => 410;
+		const endpoint = "https://push.invalid/send/expired";
+		await open("granted", keptSubscription(endpoint), plugin);
+		await shows("off");
+		await page.browser.click("[data-web-push-enable]");
+		await shows("on");
+		const device = await page.browser.evaluate<string>(`localStorage.getItem("web-push.device")`);
+
+		await page.browser.click("[data-web-push-send]");
+		await page.browser.wait("document.querySelector('[data-web-push-last-error]')");
+		const expired = await asking(page.server, page.as).status(device);
+		assert.equal(expired.subscribed, false);
+		assert.match(expired.lastError ?? "", /expired; removed/);
+
+		// The reload asks the server again instead of trusting the endpoint remembered before the send.
+		const synced = `localStorage.getItem("web-push.synced.${page.as.person}")`;
+		await page.browser.evaluate(`localStorage.removeItem("web-push.synced.${page.as.person}")`);
+		await page.browser.reload();
+		await page.browser.wait(`${synced} === ${JSON.stringify(endpoint)}`);
+		const after = await asking(page.server, page.as).status(device);
+		assert.equal(after.subscribed, false);
+		assert.equal(after.lastError, expired.lastError);
 	});
 
 	it("shows the test a push brings", async () => {

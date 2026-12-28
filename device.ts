@@ -55,8 +55,8 @@ const isSupported = () =>
 
 /**
  * Tells the server of a subscription the browser changed by itself, also while no page was open, and takes this version's
- * service worker. Only for a device `person` enabled: one another person enabled in this browser stays theirs alone. A
- * subscription looked at once is asked about no more, so one the push service dropped is not brought back.
+ * service worker. Only sync a device still subscribed for `person`: the server keeps the last error even after it
+ * removes an expired subscription.
  */
 export async function syncDevice(person: PersonId, signal: AbortSignal): Promise<void> {
 	if (!isSupported() || Notification.permission !== "granted") return;
@@ -67,8 +67,7 @@ export async function syncDevice(person: PersonId, signal: AbortSignal): Promise
 	const synced = syncedStorage(person);
 	if (localStorage.getItem(synced) === subscription.endpoint) return;
 	const status = await asked(`${STATUS_PATH}?device=${deviceId()}`, undefined, signal);
-	const enabled = status.subscribed || status.lastError !== null;
-	if (enabled && sameBytes(subscription.options.applicationServerKey, bytesOf(status.publicKey)))
+	if (status.subscribed && sameBytes(subscription.options.applicationServerKey, bytesOf(status.publicKey)))
 		await asked(SUBSCRIBE_PATH, { device: deviceId(), subscription: subscription.toJSON() }, signal);
 	localStorage.setItem(synced, subscription.endpoint);
 }
