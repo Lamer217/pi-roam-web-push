@@ -43,8 +43,15 @@ export type Spied = { readonly endpoint: string; readonly payload: string };
 /** What the push service of a `spiedCopy` answers each notification: an HTTP status. */
 export type Service = { answers: () => Promise<number> };
 
-/** A copy whole but for the network: its server facet hands every notification to `spied` in this process. */
-export function spiedCopy(): { readonly plugin: string; readonly spied: Spied[]; readonly service: Service } {
+/**
+ * A copy whole but for the network: its server facet hands every notification to `spied` in this process. `waits`, code
+ * for a `Waits`, takes the place of the alerts' own.
+ */
+export function spiedCopy(waits?: string): {
+	readonly plugin: string;
+	readonly spied: Spied[];
+	readonly service: Service;
+} {
 	const plugin = pluginCopy();
 	const spied: Spied[] = [];
 	const service: Service = { answers: async () => 201 };
@@ -62,7 +69,11 @@ export function spiedCopy(): { readonly plugin: string; readonly spied: Spied[];
 		resolve: async () => [{ address: "142.250.74.74", family: 4 }],
 		send: (globalThis as never)[${JSON.stringify(key)}],
 	}`;
-	writeFileSync(join(plugin, "server.ts"), facet.replace("servePush(host)", `servePush(host, ${sending})`));
+	const alerts = waits === undefined ? "serveAlerts(host)" : `serveAlerts(host, ${waits})`;
+	writeFileSync(
+		join(plugin, "server.ts"),
+		facet.replace("servePush(host)", `servePush(host, ${sending})`).replace("serveAlerts(host)", alerts),
+	);
 	return { plugin, spied, service };
 }
 

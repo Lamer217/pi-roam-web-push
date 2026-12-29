@@ -12,7 +12,14 @@ export const VIEWING_TTL_MS = 40_000;
 /** The most views kept of one person; the one heard longest ago goes first. */
 const VIEWS_MAX = 64;
 
-type View = { readonly session: SessionId; readonly visible: boolean; readonly beat: number; readonly until: number };
+type View = {
+	readonly session: SessionId;
+	readonly visible: boolean;
+	readonly beat: number;
+	readonly until: number;
+	/** Since when its page is known to be gone, if it is. */
+	readonly goneAt?: number;
+};
 
 export class Viewing {
 	/** Each person's views by their id, the one heard longest ago first. */
@@ -37,9 +44,30 @@ export class Viewing {
 
 	/** Whether `person` has `session` in sight at `now`. */
 	sees(person: PersonId, session: SessionId, now: number): boolean {
-		for (const [id, view] of this.#views.get(person) ?? [])
-			if (view.visible && view.session === session && view.until > now && this.#isOpen(id, person)) return true;
-		return false;
+		return this.seenUntil(person, session, now) > now;
+	}
+
+	/**
+	 * Until when `person` has `session` in sight unless a view says more; 0 where they don't at `now`. A page that went
+	 * without a last word counts for `backMs` more: it may only be loading anew, or this server is stopping.
+	 */
+	seenUntil(person: PersonId, session: SessionId, now: number, backMs = 0): number {
+		let last = 0;
+		for (const [id, view] of this.#views.get(person) ?? []) {
+			if (!view.visible || view.session !== session) continue;
+			const until = this.#isOpen(id, person) ? view.until : Math.min(view.until, (view.goneAt ?? now) + backMs);
+			if (until > now) last = Math.max(last, until);
+		}
+		return last;
+	}
+
+	/** Some page came or went by `now`. */
+	pagesChanged(now: number): void {
+		for (const [person, views] of this.#views)
+			for (const [id, view] of views) {
+				const goneAt = this.#isOpen(id, person) ? undefined : (view.goneAt ?? now);
+				if (goneAt !== view.goneAt) views.set(id, { ...view, goneAt });
+			}
 	}
 
 	forgetPersons(persons: readonly PersonId[]): void {

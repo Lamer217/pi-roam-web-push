@@ -1,13 +1,15 @@
-// What the plugin's worker facet tells its server facet (`AlertFeed`): ids and a kind, never a word of the session.
+// What the plugin's worker facet tells its server facet (`AlertFeed`): ids, kinds and times, never a word of the session.
 
 import {
 	arr,
 	bool,
+	EpochMs,
 	int,
 	map,
 	method,
 	obj,
 	oneOf,
+	opt,
 	PersonId,
 	type RequestId,
 	Server,
@@ -21,14 +23,18 @@ import { webPushPlugin } from "./plugin.ts";
 /** An entry's id, by its number. */
 const EntryNumber = int({ min: 0 });
 
+/** What Pi says of a request to the session that raised it (`SessionRequests`), which says nothing of what it asks. */
+export const Asked = obj({ type: str(), raisedAt: EpochMs, expiresAt: EpochMs });
+export type Asked = Static<typeof Asked>;
+
 /** What a stretch of one conversation's transcript, up to entry `through`, holds for alerts. */
 export const Read = obj({
 	conversation: ConversationKey,
 	through: EntryNumber,
 	/** The people who wrote in it. */
 	persons: arr(PersonId),
-	/** The requests whose cards are in it. */
-	requests: arr(str<RequestId>()),
+	/** The requests whose cards are in it; without `asked` where Pi knows none of this session's by that id. */
+	requests: arr(obj({ request: str<RequestId>(), asked: opt(Asked) })),
 	/** Whether the worker saw it being written; what was there before never alerts. */
 	live: bool(),
 });
@@ -40,7 +46,8 @@ export type Ended = Static<typeof Ended>;
 
 /** A session worker's way to the alerts. The session is the worker's own, never the report's. */
 export const AlertFeed = webPushPlugin.remote("alert-feed", {
-	version: 1,
+	// 2: `asked` of a request. A worker still on 1 waits for its new code, and reports from where its last report ended.
+	version: 2,
 	params: {},
 	hostAddress: () => Server(),
 	admission: obj({ session: SessionId }),

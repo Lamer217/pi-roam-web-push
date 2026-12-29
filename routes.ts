@@ -14,7 +14,6 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { Http, type HttpRequest, type HttpResponse, PersonsRemoved } from "@earendil-works/pi-roam/v1/server";
 import { SessionRemoved } from "@earendil-works/pi-roam/v1/server/sessions";
-import { Alerts } from "./alerts.ts";
 import {
 	Device,
 	DeviceBody,
@@ -30,6 +29,7 @@ import {
 	WORKER_PATH,
 } from "./contract.ts";
 import { EndpointError, endpointOf } from "./endpoint.ts";
+import { Alerts } from "./own.server.ts";
 import { webPushPlugin } from "./plugin.ts";
 import { Push } from "./push.ts";
 import { serviceWorker } from "./service-worker.ts";

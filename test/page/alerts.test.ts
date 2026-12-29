@@ -16,17 +16,22 @@ import {
 	type OpenedPage,
 	openPage,
 	owner,
+	person,
 	TEST_MODEL_PROVIDER,
+	thingsStore,
 } from "@earendil-works/pi-roam/v1/testing";
 import { OPEN_SESSION } from "../../contract.ts";
 import { VIEWING_TTL_MS } from "../../viewing.ts";
+import { rowsOf } from "../alerts-world.ts";
 import { asking } from "../client.ts";
 import { spiedCopy } from "../plugin-copy.ts";
 import { FramingApp } from "../plugins/framing/plugin.ts";
+import { SudoStandIn } from "../plugins/sudo/request.ts";
 import { scriptedSession, toldOf, writeTo } from "../session.ts";
 
-const { plugin, spied } = spiedCopy();
+const { plugin, spied } = spiedCopy("{ retryDelaysMs: [1000, 2000, 4000], sightMs: 60_000, reconnectMs: 1000 }");
 const FRAMING = fileURLToPath(new URL("../plugins/framing", import.meta.url));
+const SUDO_STAND_IN = fileURLToPath(new URL("../plugins/sudo", import.meta.url));
 
 describe("an alert", { skip: BROWSER_SKIP }, () => {
 	let page: OpenedPage;
@@ -34,7 +39,7 @@ describe("an alert", { skip: BROWSER_SKIP }, () => {
 		spied.length = 0;
 		page = await openPage(
 			{
-				plugins: [plugin, FRAMING, TEST_MODEL_PROVIDER],
+				plugins: [plugin, FRAMING, SUDO_STAND_IN, TEST_MODEL_PROVIDER],
 				as: owner,
 				viewport: DESKTOP,
 				ownServer: "a session's worker of its own, and what the server remembers of who looks",
@@ -70,20 +75,17 @@ describe("an alert", { skip: BROWSER_SKIP }, () => {
 	const write = (at: SessionId) => writeTo(page.server, at, page.as);
 	const told = (at: SessionId) => toldOf(page.server, at);
 
-	it("of a run a real worker finished is shown with its tag, and a click goes there inside the page", async () => {
-		const at = await session("Tidy the README", ["Done with it."]);
-		await page.browser.callBrowser("Browser.setPermission", {
+	/** Has the page's person allow notifications here. */
+	const allowed = () =>
+		page.browser.callBrowser("Browser.setPermission", {
 			permission: { name: "notifications" },
 			setting: "granted",
 			origin: page.origin,
 			browserContextId: page.browser.context,
 		});
-		await page.open("/");
-		await write(at);
-		await until(() => spied.length === 1);
-		const { payload } = spied[0]!;
-		assert.deepEqual(JSON.parse(payload), { title: "Tidy the README", body: "Finished", session: at });
 
+	/** Hands `payload` to the plugin's service worker, and answers the notifications it shows then. */
+	const shownOf = async (payload: string) => {
 		await page.browser.evaluate(`(async () => {
 			window.own = await navigator.serviceWorker.register("/x/web-push/sw.js", { scope: "/x/web-push/" });
 		})()`);
@@ -102,20 +104,12 @@ describe("an alert", { skip: BROWSER_SKIP }, () => {
 		await page.browser.evaluate(`(async () => {
 			while ((await window.own.getNotifications()).length === 0) await new Promise(requestAnimationFrame);
 		})()`);
-		assert.deepEqual(
-			await page.browser.evaluate(`window.own.getNotifications().then((all) =>
-				all.map(({ title, body, tag, renotify, data }) => ({ title, body, tag, renotify, data })))`),
-			[
-				{
-					title: "Tidy the README",
-					body: "Finished",
-					tag: `web-push.session:${at}`,
-					renotify: true,
-					data: { session: at },
-				},
-			],
-		);
+		return page.browser.evaluate(`window.own.getNotifications().then((all) =>
+			all.map(({ title, body, tag, renotify, data }) => ({ title, body, tag, renotify, data })))`);
+	};
 
+	/** Clicks the notification shown, which goes to session `at` inside the page. */
+	const clicked = async (at: SessionId) => {
 		// The worker's own click handler, run in the worker on the notification shown.
 		await page.browser.evaluate("window.sameDocument = true");
 		await inWorker(`(async () => {
@@ -125,7 +119,64 @@ describe("an alert", { skip: BROWSER_SKIP }, () => {
 		await page.browser.wait(`location.pathname.endsWith("/${at}") && document.querySelector("[data-composer]")`);
 		assert.equal(await page.browser.evaluate("window.sameDocument"), true);
 		assert.equal(await page.browser.evaluate("window.own.getNotifications().then((all) => all.length)"), 0);
+	};
+
+	it("of a run a real worker finished is shown with its tag, and a click goes there inside the page", async () => {
+		const at = await session("Tidy the README", ["Done with it."]);
+		await allowed();
+		await page.open("/");
+		await write(at);
+		await until(() => spied.length === 1);
+		const { payload } = spied[0]!;
+		assert.deepEqual(JSON.parse(payload), { title: "Tidy the README", body: "Finished", session: at });
+		assert.deepEqual(await shownOf(payload), [
+			{
+				title: "Tidy the README",
+				body: "Finished",
+				tag: `web-push.session:${at}`,
+				renotify: true,
+				data: { session: at },
+			},
+		]);
+		await clicked(at);
 	});
+
+	it("of a sudo request comes once the page is hidden, says so on the same notification, and a click goes there", async () => {
+		// Someone else is an Admin too: whom Pi asks is known only from the page, which holds the request as its person.
+		const { pi } = await thingsStore(page.server.host, context);
+		await person(page.server, { name: "Ben", in: [pi], role: "admin" }, context);
+		const at = await session("Tidy the README", ["Done with it."]);
+		await allowed();
+		await page.open(`/at/w/${at}`);
+		await page.browser.wait("window.said.at(-1) === true");
+		await write(at);
+		await until(() => told(at) !== undefined);
+		const asked = { input: { command: "zebra-command" }, why: "quokka-reason" };
+		const request = await agentAsks(page.server.host, at, SudoStandIn, asked, context);
+		const toTell = () => rowsOf(page.server.dataDir, "sudo-people").filter((row) => row.request === request);
+		await until(() => toTell().some((row) => row.person === page.as.person && row.addressed === 1));
+		assert.equal(spied.length, 0);
+		await hide();
+		await until(() => spied.length === 1);
+		const { payload } = spied[0]!;
+		const body = "Needs your approval to run a command as root";
+		assert.deepEqual(JSON.parse(payload), { title: "Tidy the README", body, session: at });
+		await page.open("/");
+		assert.deepEqual(await shownOf(payload), [
+			{ title: "Tidy the README", body, tag: `web-push.session:${at}`, renotify: true, data: { session: at } },
+		]);
+		await clicked(at);
+		assert.deepEqual(says(), [body]);
+	});
+
+	/** The page's own word that it is hidden, as a locked phone's is. */
+	const hide = async () => {
+		await page.browser.evaluate(`(() => {
+			Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+			document.dispatchEvent(new Event("visibilitychange"));
+		})()`);
+		await page.browser.wait("window.said.at(-1) === false");
+	};
 
 	/** Runs `expression` in the plugin's service worker. */
 	const inWorker = async (expression: string) => {
@@ -150,12 +201,8 @@ describe("an alert", { skip: BROWSER_SKIP }, () => {
 		await write(at);
 		await until(() => told(at) !== undefined);
 		const first = told(at);
-		// The page's own word that it is hidden, as a locked phone's is; the alert after it is the first one.
-		await page.browser.evaluate(`(() => {
-			Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
-			document.dispatchEvent(new Event("visibilitychange"));
-		})()`);
-		await page.browser.wait("window.said.at(-1) === false");
+		// The alert after it is the first one.
+		await hide();
 		assert.equal(spied.length, 0);
 		await write(at);
 		await until(() => spied.length === 1);

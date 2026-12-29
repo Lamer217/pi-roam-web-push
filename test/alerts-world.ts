@@ -1,9 +1,13 @@
 // A Pi whose session's worker loads the plugin's own worker facet, with the server's parts as `server.ts` puts them
 // together and a push service of the test's own in the network's place. The agent's model is a faux one.
+import { cpSync, lstatSync, mkdtempSync, renameSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT as context, defineFacet, type SessionId, uuidv7 } from "@earendil-works/pi-roam/v1";
+import { Secrets } from "@earendil-works/pi-roam/v1/server/secrets";
 import {
 	owner,
 	type PagePerson,
@@ -15,13 +19,18 @@ import {
 import type webPush from "web-push";
 import { serveAlerts } from "../alerts.ts";
 import { ViewOpen } from "../contract.ts";
-import { AlertFeed } from "../own.ts";
-import { servePush } from "../push.ts";
+import { AlertFeed, type Read } from "../own.ts";
+import { Push, servePush } from "../push.ts";
 import { serveRoutes } from "../routes.ts";
+import type { Waits } from "../sudo.ts";
 import { asking, DEVICE } from "./client.ts";
 import { workerCopy } from "./plugin-copy.ts";
 
 type Send = typeof webPush.sendNotification;
+type Factory = (...args: unknown[]) => object;
+type Call<A = object> = (args: A, ctx: object) => Promise<unknown>;
+
+const SUDO_STAND_IN = fileURLToPath(new URL("plugins/sudo", import.meta.url));
 
 /** One notification handed to the push service: to which endpoint, saying what. */
 export type Sent = {
@@ -47,9 +56,44 @@ async function alertsWorld(worker: string) {
 	let more = Promise.withResolvers<void>();
 	const push: { answer: Send } = { answer: async () => ({ statusCode: 201 }) };
 	const opening = { asked: Promise.withResolvers<void>(), held: Promise.resolve() };
-	const retryDelaysMs = [1, 1, 1];
+	/** What comes between a worker's report and the server, and between a signing key read and the send it is for. */
+	const between = {
+		read: (read: Read, go: (read: Read) => Promise<unknown>): Promise<unknown> => go(read),
+		signed: async (): Promise<void> => {},
+	};
+	// No page comes back after a test's start, and the longest wait for someone who looks is a short one.
+	const waits = { retryDelaysMs: [1, 1, 1], sightMs: 3000, reconnectMs: 0 } satisfies Waits;
 	const facet = defineFacet((host) => {
-		servePush(host, {
+		/** `host`, each of whose objects of `Type` is made by `wrap` of its factory. */
+		const wrapping = (Type: unknown, wrap: (factory: Factory) => Factory) => {
+			const serve = (Served: unknown, factory: Factory, ...options: unknown[]) =>
+				(host.serve as (...args: unknown[]) => void)(Served, Served === Type ? wrap(factory) : factory, ...options);
+			return { ...host, serve } as unknown as typeof host;
+		};
+		const readsKeys = wrapping(Push, (factory) => (params, self, ...rest) => {
+			const secrets = (held: Record<"get" | "put" | "keepOnly", Call>) => ({
+				put: (args: object, ctx: object) => held.put(args, ctx),
+				keepOnly: (args: object, ctx: object) => held.keepOnly(args, ctx),
+				get: async (args: object, ctx: object) => {
+					const key = await held.get(args, ctx);
+					await between.signed();
+					return key;
+				},
+			});
+			const own = new Proxy(self as Record<string, (...args: unknown[]) => unknown>, {
+				get: (of, name: string) =>
+					name === "get"
+						? (Type: unknown, ...args: unknown[]) => {
+								const held = of.get!(Type, ...args);
+								return Type === Secrets ? secrets(held as never) : held;
+							}
+						: typeof of[name] === "function"
+							? of[name].bind(of)
+							: of[name],
+			});
+			return factory(params, own, ...rest);
+		});
+		servePush(readsKeys, {
 			resolve: async () => [{ address: "142.250.74.74", family: 4 }],
 			send: (subscription, payload, options) => {
 				const says = JSON.parse(payload) as Sent["says"];
@@ -59,35 +103,35 @@ async function alertsWorld(worker: string) {
 				return push.answer(subscription, payload, options);
 			},
 		});
-		// A worker's first question waits while `opening` is held.
-		const serve = (Type: unknown, factory: (...args: unknown[]) => object, ...options: unknown[]) => {
-			const held = (...args: unknown[]) => {
-				const feed = factory(...args) as { readonly open: (args: object, ctx: object) => Promise<object> };
-				return {
-					...feed,
-					open: async (args: object, ctx: object) => {
-						opening.asked.resolve();
-						await opening.held;
-						return feed.open(args, ctx);
-					},
-				};
+		const reports = wrapping(AlertFeed, (factory) => (...args) => {
+			const feed = factory(...args) as { readonly open: Call; readonly read: Call<Read> };
+			return {
+				...feed,
+				// A worker's first question waits while `opening` is held.
+				open: async (args: object, ctx: object) => {
+					opening.asked.resolve();
+					await opening.held;
+					return feed.open(args, ctx);
+				},
+				read: (read: Read, ctx: object) => between.read(read, (read) => feed.read(read, ctx)),
 			};
-			(host.serve as (...args: unknown[]) => void)(Type, Type === AlertFeed ? held : factory, ...options);
-		};
-		serveAlerts({ ...host, serve } as unknown as typeof host, retryDelaysMs);
+		});
+		serveAlerts(reports, waits);
 		serveRoutes(host);
 	});
-	let server = await testServer(
-		{ plugins: [worker, TEST_MODEL_PROVIDER], facets: [{ name: "web-push", facet }] },
-		context,
-	);
+	const options = {
+		plugins: [worker, SUDO_STAND_IN, TEST_MODEL_PROVIDER],
+		facets: [{ name: "web-push", facet }],
+	};
+	let server = await testServer(options, context);
 	const harnesses: TestHarness[] = [];
 	const boss = await owner(server, context);
 	const world = {
 		sent,
 		push,
 		opening,
-		retryDelaysMs,
+		between,
+		waits,
 		/** The machine's owner, who starts every session of `harness` and whose words `ask` says. */
 		boss,
 		get server() {
@@ -135,6 +179,22 @@ async function alertsWorld(worker: string) {
 		restart: async () => {
 			for (const harness of harnesses.splice(0)) await harness.close(context);
 			server = await server.restart(context);
+		},
+		/**
+		 * Starts the server anew on its files as they are now, as after a power cut: what the last one does once they are
+		 * `copied` is lost.
+		 */
+		crash: async (copied: () => void) => {
+			const files = mkdtempSync(join(tmpdir(), "web-push-crash-"));
+			const { dataDir } = server;
+			cpSync(dataDir, files, { recursive: true, filter: (path) => !lstatSync(path).isSocket() });
+			copied();
+			for (const harness of harnesses.splice(0)) await harness.close(context);
+			await server.stop(context);
+			// In the same place, by which Pi's vault finds its key.
+			rmSync(dataDir, { recursive: true });
+			renameSync(files, dataDir);
+			server = await testServer({ ...options, dataDir }, context);
 		},
 		close: async () => {
 			try {

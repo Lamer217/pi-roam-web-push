@@ -1,4 +1,4 @@
-// What an alert says: the session's title, cut short, and one of three fixed words. Nothing else of a session, and no
+// What an alert says: the session's title, cut short, and one of four fixed phrases. Nothing else of a session, and no
 // other text of anyone's, is ever in a payload.
 
 import type { SessionId } from "@earendil-works/pi-roam/v1";
@@ -9,6 +9,7 @@ export const ALERT_TEXT: Readonly<Record<AlertKind, string>> = {
 	finished: "Finished",
 	needs_input: "Needs your input",
 	failed: "Failed",
+	sudo: "Needs your approval to run a command as root",
 };
 
 /** The most characters a title shows, the ellipsis of a cut one included, as a person counts them. */

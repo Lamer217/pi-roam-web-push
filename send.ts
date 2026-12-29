@@ -35,12 +35,13 @@ export type VapidKeys = { readonly publicKey: string; readonly privateKey: strin
 
 /**
  * How a send ended; `error` is safe to keep and show: it holds no key and of the endpoint only its host. `again`: the
- * push service failed for now (429 or 5xx), so the same message may still get through.
+ * push service failed for now (429 or 5xx), so the same message may still get through. `refused`: it said it took
+ * nothing (429); after a 5xx that isn't known, as something between may have answered for it.
  */
 export type SendOutcome =
 	| { readonly kind: "sent" }
 	| { readonly kind: "expired"; readonly error: string }
-	| { readonly kind: "failed"; readonly error: string; readonly again?: true };
+	| { readonly kind: "failed"; readonly error: string; readonly again?: true; readonly refused?: true };
 
 /** Sends the test to `subscription` (see `sendMessage`). */
 export const sendTest = (
@@ -98,9 +99,8 @@ function failureOf(error: unknown, host: string): SendOutcome {
 		};
 	if (typeof statusCode === "number") {
 		const error = `The push service ${host} refused the notification (HTTP ${statusCode}).`;
-		return statusCode === 429 || statusCode >= 500
-			? { kind: "failed", error, again: true }
-			: { kind: "failed", error };
+		if (statusCode === 429) return { kind: "failed", error, again: true, refused: true };
+		return statusCode >= 500 ? { kind: "failed", error, again: true } : { kind: "failed", error };
 	}
 	if (typeof code === "string" && /^[A-Z][A-Z0-9_]{1,63}$/.test(code))
 		return { kind: "failed", error: `Couldn't send through the push service ${host} (${code}).` };

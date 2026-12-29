@@ -49,8 +49,8 @@ export const UUID_PATTERN = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0
 /** A device: the random UUID its browser made and keeps. It names a row of the signed-in person's, and is no secret. */
 export const Device = str({ pattern: UUID_PATTERN });
 
-/** What an alert tells of a session. */
-export const AlertKind = oneOf("finished", "needs_input", "failed");
+/** What an alert tells of a session. `sudo`: it asks for one command to run as root. */
+export const AlertKind = oneOf("finished", "needs_input", "failed", "sudo");
 export type AlertKind = Static<typeof AlertKind>;
 
 /** Which alerts a device takes. */

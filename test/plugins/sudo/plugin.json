@@ -1,0 +1,7 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "roam.sudo",
+	"version": "0.0.0",
+	"title": "Stand-in for the sudo plugin",
+	"description": "For the tests: asks as the sudo plugin does, and runs nothing."
+}

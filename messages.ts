@@ -36,7 +36,7 @@ export const messages = webPushPlugin.messages({
 		alertFinished: "Finished",
 		alertFinishedHint: "Pi answered, and nothing in the session works any more.",
 		alertNeedsInput: "Needs your input",
-		alertNeedsInputHint: "Pi asks a question or for an approval.",
+		alertNeedsInputHint: "Pi asks a question or for an approval. Each command to run as root alerts by itself.",
 		alertFailed: "Failed",
 		alertFailedHint: "Pi's run ended with an error. One you stopped sends nothing.",
 		lastSent: (time: number) => `Last test sent ${formatTime(time, SENT)}.`,

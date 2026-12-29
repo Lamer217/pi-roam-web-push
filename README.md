@@ -17,6 +17,7 @@ iPhone or iPad, Pi opened from the Home Screen.
 
 - **Enable on this device** asks for the browser's permission, registers the plugin's service worker and subscribes.
 - **Finished**, **Needs your input** and **Failed** choose the alerts this device takes. All are on until turned off.
+  **Needs your input** is also the switch for [sudo requests](#sudo-requests).
 - **Send test notification to this device** sends the test, whatever the switches say; the page shows when it was sent
   or why it failed.
 - **Disable on this device** removes the subscription in the browser and on the server, and the plugin's service worker.
@@ -30,6 +31,7 @@ The state is **On** only while the browser and the server both hold the subscrip
 | Finished | the main agent answered, and for 1.2 s nothing in the session works or is due: no subagent, no task, no scheduled wake, no open request |
 | Needs your input | an agent of the session, a subagent too, asks a question or for an approval; once while any request is open, however many there are |
 | Failed | the main agent's run ended with an error; told at once, also beside an open request |
+| Needs your approval to run a command as root | the [sudo plugin](#sudo-requests) asks for a command; each request by itself |
 
 - **Never:** a run someone stopped, a subagent's own end, and anything from before the plugin or the session's worker
   started. An end is told once, also across a restart or an Apply. One that falls into the restart itself can be lost.
@@ -47,10 +49,55 @@ The state is **On** only while the browser and the server both hold the subscrip
 
 A request that server code raises by itself (`raiseAsServer`) has no card in a session and alerts nobody.
 
+## Sudo requests
+
+The *Sudo with approval* plugin (`roam.sudo`) asks a session's Admins before a command runs as root. Each of its requests
+alerts by itself, whatever else the session waits for, and never as "Needs your input". This plugin works the same
+without that one, and knows only the type of its requests, `roam.sudo.run`, as Pi reports it.
+
+- **Once per request, person and device**, across retries, restarts and an Apply. A subagent's request that the main
+  conversation shows too is one request.
+- **Someone who has the session in sight** is told when they stop, or 60 s after the request if they still look. A page
+  that freezes counts for 40 s after its last word, as above; one whose connection breaks for 15 s, as it may only be
+  loading anew. For 15 s after Pi starts or the plugin is applied, everyone counts as looking.
+- **Not once it is settled.** Right before each send the plugin looks again: the request is open and has not expired,
+  the person may read the session and is still an Admin of it, and the device still takes the alert.
+- **It is a request like any other for the other alerts:** beside it nothing is finished, and a question asked while it
+  waits is the same wait and doesn't alert.
+
+### Who is told, and who isn't
+
+Pi decides whom it asks when the request is raised. Someone who becomes an Admin later can't approve it, nor an owner who
+is only a fallback for the session's own Admins. Pi doesn't tell a server plugin whom it asked, so this one alerts a
+person who started the session or wrote in it only once that is certain:
+
+1. **They are the only person with a role anywhere in this Pi**, and were before the request was raised. Nothing else is
+   needed: this is a Pi with one owner and nobody else.
+2. **Otherwise a page of theirs says so.** While they are signed in on any device with any session open, also in a hidden
+   tab, Pi tells that page whether they may answer. The page never gets the command from this plugin.
+
+**So with a second person in the Pi, even one with a role in another project only, someone with no such page open gets
+no alert.** The alert waits for one until the request is settled. The first rule also fails, and the second is needed,
+if the others lost their last role only after the request was raised, or if Pi restarted or the plugin was applied in
+the moment between the request and the plugin's learning of it.
+
+### What can't be promised
+
+- **A sent alert can't be taken back.** Once the send begins, an answer given in Pi no longer stops it. A device that is
+  offline gets it when it is back, also if someone answered meanwhile, but not after the request's time is up.
+- **Sending and noting it can't be one step.** The plugin notes the try first, so a crash between the two loses that
+  alert and never doubles it. For the same reason only a plain "too many requests" (HTTP 429) is tried again, after 1, 2
+  and 4 s. Any other failure, also a 5xx, may have been delivered and is final for that device.
+- **"Sent" means the push service took it**, not that the device showed it.
+- A session's worker reports its requests. If it stops before that, the alert comes once it is back, if the request is
+  still open.
+- The next alert of the same session takes the place of this one's notification, as with all of them.
+
 ## Privacy
 
-A notification says the session's title, cut to 40 characters, and one of the three phrases above. No message, answer,
-question, command or error text is sent, logged or stored, and the title is read only to send it.
+A notification says the session's title, cut to 40 characters, and one of the four phrases above. No message, answer,
+question, command, reason, folder or error text is sent, logged or stored, and the title is read only to send it. Of a
+sudo request the plugin keeps ids and times, until it is settled.
 
 **A title is itself often a person's words:** Pi names a session after its first message, up to 100 characters. Rename a
 session whose title should not show on a lock screen. A session with no name of its own — a title that is empty or only
@@ -71,12 +118,22 @@ The push service sees which device gets a message and when; what it says is encr
 - A subscription the browser renews by itself reaches the server when a page of its person is open next, and only for a
   device that person enabled.
 
-## Update from 0.1.0, and back
+## Update, and back
 
-Devices enabled with 0.1.0 stay enabled, with every alert on. **Open Pi once on each device after the update:** that
-brings it the new service worker, without which a tap only opens Pi and one alert replaces the last whatever its session.
+**From 0.2.0:**
 
-0.2.0 only adds tables, so 0.1.0 runs on the same store again: put its files back and Apply. It then sends only the test.
+1. Put the new files in the plugin's folder and press **Apply** on the Plugins page. Pi needs no restart.
+2. No device has to be opened or enabled again: the service worker and what is sent to it are the same.
+3. To check, have an agent ask for a harmless command with the session out of sight. In a Pi with more than one person,
+   first open any session on some device.
+
+A request that 0.2.0 already told of as "Needs your input" isn't told of again.
+
+**From 0.1.0:** devices stay enabled, with every alert on. **Open Pi once on each device after the update:** that brings
+it the new service worker, without which a tap only opens Pi and one alert replaces the last whatever its session.
+
+**Back:** put the earlier version's files back and Apply. Each version only adds tables, so the earlier ones run on the
+same store. 0.2.0 then tells of a sudo request as "Needs your input" again, and 0.1.0 sends only the test.
 
 ## Turn off or uninstall
 
@@ -95,8 +152,11 @@ npm test
 CHROMIUM_BIN=/usr/bin/google-chrome npm run test:page
 ```
 
-`worker.ts` watches a session on its own worker, `rest.ts` holds the rule for when its work ended, and `alerts.ts` decides
-on the server who is told. `page-hold.tsx` is what runs on every page.
+`worker.ts` watches a session on its own worker, `rest.ts` holds the rule for when its work ended, `alerts.ts` decides on
+the server who is told, and `sudo.ts` does so for sudo requests. `page-hold.tsx` is what runs on every page.
+
+`ROAM_SUDO=<folder of the sudo plugin 0.3.0> npm test` also runs the cases beside the real one. They load a copy of it
+whose only sudo is the stand-in of its own tests, and start no other.
 
 `npm run test:page` opens a real Chrome; `test/page/alerts.test.ts` also runs a real session worker. No test reaches a
 push service. The tests load a copy of the plugin outside this folder: a build bundles dependencies from the plugin's own

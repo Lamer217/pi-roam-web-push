@@ -19,6 +19,7 @@ import {
 	type RegistryValue,
 	type RequestId,
 	reportError,
+	SessionRequests,
 	until,
 	withCancel,
 } from "@earendil-works/pi-roam/v1";
@@ -41,7 +42,7 @@ import {
 	SessionHarness,
 	SessionSettings,
 } from "@earendil-works/pi-roam/v1/worker/harness";
-import { AlertFeed, type Read } from "./own.ts";
+import { AlertFeed, type Asked, type Read } from "./own.ts";
 import { webPushPlugin } from "./plugin.ts";
 import { type Live, type Rest, Runs } from "./rest.ts";
 
@@ -59,7 +60,20 @@ export default defineFacet((host) => {
 				if (ctx.abortSignal?.aborted !== true) busy.set(count);
 			};
 			// Held here, not a dependency: the agents' worker is as well without the alerts.
-			const feed = runtime.value.host.hold(AlertFeed, {}, ctx);
+			const { host, session } = runtime.value;
+			const feed = host.hold(AlertFeed, {}, ctx);
+			/** What Pi says of request `request` to the session that raised it; `undefined`: it raised no such request. */
+			const askedOf = (request: RequestId, context: Context): Promise<Asked | undefined> =>
+				host.root(async (ctx) => {
+					try {
+						const requests = await ctx.get(SessionRequests, { session });
+						const { type, raisedAt, expiresAt } = await requests.read({ request }, ctx);
+						return { type, raisedAt, expiresAt };
+					} catch (error) {
+						if (isChordError(error, "forbidden")) return undefined;
+						throw error;
+					}
+				}, context);
 			try {
 				for (;;) {
 					const open = (await until(harness, (value) => value !== undefined, ctx))!;
@@ -71,7 +85,7 @@ export default defineFacet((host) => {
 					);
 					replaced.catch(() => {});
 					try {
-						await new Follower(feed, open, known, setBusy).run(settings, turn.context);
+						await new Follower(feed, askedOf, open, known, setBusy).run(settings, turn.context);
 					} catch (error) {
 						if (turn.context.abortSignal?.reason !== REPLACED) throw error;
 					} finally {
@@ -107,6 +121,7 @@ const nothingFound = (through = 0): Found => ({ through, persons: new Set(), req
 /** Follows one open harness and reports what it saw. */
 class Follower {
 	readonly #feed: Reference<typeof AlertFeed>;
+	readonly #askedOf: (request: RequestId, context: Context) => Promise<Asked | undefined>;
 	readonly #open: OpenHarness;
 	readonly #busy: (count: number) => void;
 	readonly #runs: Runs;
@@ -125,11 +140,13 @@ class Follower {
 
 	constructor(
 		feed: Reference<typeof AlertFeed>,
+		askedOf: (request: RequestId, context: Context) => Promise<Asked | undefined>,
 		open: OpenHarness,
 		settings: KnownSettings,
 		busy: (count: number) => void,
 	) {
 		this.#feed = feed;
+		this.#askedOf = askedOf;
 		this.#open = open;
 		this.#settings = settings;
 		this.#busy = busy;
@@ -261,7 +278,7 @@ class Follower {
 				for (const entry of page.items) take(found, entry);
 				cursor = page.next;
 			} while (cursor !== undefined);
-			await this.#feed.read(reportOf(id, found, false), context);
+			await this.#report(id, found, false, context);
 		}
 	}
 
@@ -272,7 +289,7 @@ class Follower {
 			for (const [id, found] of [...this.#written]) {
 				this.#written.delete(id);
 				try {
-					await this.#feed.read(reportOf(id, found, true), context);
+					await this.#report(id, found, true, context);
 				} catch (error) {
 					this.#restore(id, found);
 					throw error;
@@ -295,6 +312,21 @@ class Follower {
 			await this.#feed.ended({ kind: rest.kind, key }, context);
 			this.#runs.told(rest);
 		}
+	}
+
+	/** Reports what is `found` in conversation `id`. */
+	async #report(
+		id: ConversationId,
+		{ through, persons, requests: found }: Found,
+		live: boolean,
+		context: Context,
+	): Promise<void> {
+		const requests: Read["requests"] = [];
+		for (const request of found) requests.push({ request, asked: await this.#askedOf(request, context) });
+		await this.#feed.read(
+			{ conversation: conversationKey(id), through, persons: [...persons], requests, live },
+			context,
+		);
 	}
 
 	/** Looks what is due now; one that is due still keeps its time. */
@@ -344,11 +376,3 @@ function take(found: Found, entry: EntryRecord): boolean {
 
 /** The author of a chat message, which only the sessions plugin writes (`ChatData`). */
 const authorOf = (data: unknown) => (data as { author: { kind: "person"; person: PersonId } }).author;
-
-const reportOf = (id: ConversationId, { through, persons, requests }: Found, live: boolean): Read => ({
-	conversation: conversationKey(id),
-	through,
-	persons: [...persons],
-	requests: [...requests],
-	live,
-});

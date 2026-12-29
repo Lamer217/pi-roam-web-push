@@ -135,6 +135,8 @@ for (const status of [429, 500, 503])
 			kind: "failed",
 			error: `The push service push.example.com refused the notification (HTTP ${status}).`,
 			again: true,
+			// Only of this one is it sure that nothing was taken.
+			...(status === 429 ? { refused: true } : {}),
 		});
 		safe(JSON.stringify(outcome));
 	});

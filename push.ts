@@ -16,10 +16,12 @@ import {
 	inArray,
 	method,
 	obj,
+	oneOf,
 	opt,
 	PersonId,
 	type PiRoamPrincipal,
 	query,
+	type RequestId,
 	type RowOf,
 	reportError,
 	str,
@@ -41,6 +43,7 @@ import {
 	TestAnswer,
 } from "./contract.ts";
 import { systemResolve } from "./endpoint.ts";
+import { outgoing } from "./own.server.ts";
 import { webPushPlugin } from "./plugin.ts";
 import {
 	ALERT_TTL_SECONDS,
@@ -60,7 +63,8 @@ type Target = { readonly person: PersonId; readonly device: string };
 const TargetColumns = { person: PersonId, device: str() };
 
 export const Push = webPushPlugin.local("push", {
-	version: 1,
+	// 2: `taking` and `alertOnce`.
+	version: 2,
 	params: {},
 	members: {
 		/** The VAPID public key, base64url: what a browser subscribes with. */
@@ -82,6 +86,15 @@ export const Push = webPushPlugin.local("push", {
 		 * `devices`, where given), and answers the devices whose push service failed for now.
 		 */
 		alert: method(obj({ person: PersonId, kind: AlertKind, payload: str(), devices: opt(arr(Device)) }), arr(Device)),
+		/** The devices of `person` that take alerts of `kind`. */
+		taking: method(obj({ person: PersonId, kind: AlertKind }), arr(Device)),
+		/**
+		 * Sends the device its person's alert of sudo request `request`: one try, if the device still takes it and its sender
+		 * (`outgoing`) still says so once the signing key is at hand. `refused`: the push service took nothing, and may
+		 * later. `later`: nothing was sent, and it isn't due now. `unsent`: nothing was sent, nor claimed for it. `done`: it
+		 * was sent, or may have been, or never will be.
+		 */
+		alertOnce: method(obj({ ...Target, request: str<RequestId>() }), oneOf("done", "refused", "later", "unsent")),
 		/** Forgets every device of `persons`; safe to repeat. */
 		forget: method(obj({ persons: arr(PersonId) })),
 	},
@@ -114,7 +127,7 @@ const Sends = webPushPlugin.table("sends", {
 const DEVICES_MAX = 100;
 
 /** The column that says whether a device takes alerts of a kind. */
-const SETTING = { finished: "finished", needs_input: "needsInput", failed: "failed" } as const;
+const SETTING = { finished: "finished", needs_input: "needsInput", failed: "failed", sudo: "needsInput" } as const;
 
 /** The key pair, by the thing its secret is bound to: the public half, and the token of the private one in Secrets. */
 const SigningKeys = webPushPlugin.table("signing-keys", {
@@ -134,6 +147,8 @@ export function servePush(
 		const sends = self.table(Sends);
 		const settings = self.table(Settings);
 		const signingKeys = self.table(SigningKeys);
+		/** Both tables as they were last committed, for what may wait for nothing any more. */
+		const now = { subscriptions: self.cache(subscriptions, {}), settings: self.cache(settings, {}) };
 		const secrets = self.get(Secrets, {});
 		const seeded = self.get(OneThing, { kind: SigningKeyKind.name });
 
@@ -206,11 +221,11 @@ export function servePush(
 		};
 
 		/** Runs one `send` to `subscription`, signed with the private key read for this send only. */
-		const signed = async (
+		const signed = async <T = SendOutcome>(
 			{ endpoint, p256dh, auth }: RowOf<ColumnsOf<typeof Subscriptions>>,
-			send: (subscription: Pick<Subscription, "endpoint" | "keys">, keys: VapidKeys) => Promise<SendOutcome>,
+			send: (subscription: Pick<Subscription, "endpoint" | "keys">, keys: VapidKeys) => Promise<T>,
 			ctx: Context,
-		): Promise<SendOutcome> => {
+		): Promise<T | SendOutcome> => {
 			const { thing, token, publicKey } = await signingKey(ctx);
 			try {
 				return await withSecret(
@@ -260,6 +275,12 @@ export function servePush(
 			await self.tx((tx) => record(subscription, outcome, undefined, tx), ctx);
 			return outcome.kind === "failed" && outcome.again === true;
 		};
+
+		/** The device's subscription at this moment, if it takes alerts of `kind`. */
+		const takingNow = ({ person, device }: Target, kind: AlertKind) =>
+			(now.settings.get({ person, device }) ?? ALL_ON)[SETTING[kind]]
+				? now.subscriptions.get({ person, device })
+				: undefined;
 
 		return {
 			publicKey: async (_args, ctx) => (await signingKey(ctx)).publicKey,
@@ -316,6 +337,40 @@ export function servePush(
 				const message = { payload, ttl: ALERT_TTL_SECONDS };
 				const again = await Promise.all(to.map((subscription) => alertDevice(subscription, kind, message, ctx)));
 				return to.filter((_, index) => again[index]).map(({ device }) => device);
+			},
+			taking: async ({ person, kind }, ctx) => {
+				const mine = query(Subscriptions).where((row) => eq(row.person, person));
+				const { items } = await self.tx((tx) => tx.page(subscriptions, mine, DEVICES_MAX), ctx);
+				return items.filter((target) => takingNow(target, kind) !== undefined).map(({ device }) => device);
+			},
+			alertOnce: async ({ person, device, request }, ctx) => {
+				const before = takingNow({ person, device }, "sudo");
+				if (before === undefined) return "done";
+				const alert = outgoing.get(`${request} ${person}`);
+				if (alert === undefined) return "unsent";
+				const tried = await signed(
+					before,
+					async (_to, keys) => {
+						// With the key at hand, so that nothing that can fail is left between the claim and the send.
+						if (!(await alert.claim(device))) return "done";
+						// Nothing waits from here until the message is handed to the network: the device, whom it concerns and
+						// whether it is still open are all as they are in this moment.
+						const subscription = takingNow({ person, device }, "sudo");
+						const look = alert.look();
+						if (subscription === undefined || look.kind === "never") return "done";
+						if (look.kind === "later") return "later";
+						const { endpoint, p256dh, auth } = subscription;
+						const outcome = await sendMessage(sending, { endpoint, keys: { p256dh, auth } }, look.message, keys);
+						return { subscription, outcome };
+					},
+					ctx,
+				);
+				if (typeof tried === "string") return tried;
+				const { subscription, outcome } = "outcome" in tried ? tried : { subscription: before, outcome: tried };
+				await self.tx((tx) => record(subscription, outcome, undefined, tx), ctx);
+				// No key, no send; the device says why.
+				if (!("outcome" in tried)) return "unsent";
+				return outcome.kind === "failed" && outcome.refused === true ? "refused" : "done";
 			},
 			forget: ({ persons }, ctx) =>
 				self.tx((tx) => {

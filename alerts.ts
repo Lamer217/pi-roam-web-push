@@ -8,15 +8,16 @@
 // One end of a run and one time of waiting for people alert once: what was told is kept before it is sent, so a restart
 // can lose an alert but never repeat one. While a request is open the session waits for people: it hasn't finished, and
 // more requests are the same wait. Only ids are kept: no title, no text.
+//
+// A sudo request is told of by itself (`sudo.ts`), never as "Needs your input". It is still a request the session waits
+// for: beside it nothing is finished, and another request is the same wait.
 
 import { setTimeout as delay } from "node:timers/promises";
 import {
 	allow,
-	arr,
 	BACKGROUND_CONTEXT,
 	type Context,
 	type Ctx,
-	callerKeyOf,
 	constant,
 	deny,
 	epochNow,
@@ -25,55 +26,29 @@ import {
 	inArray,
 	int,
 	isChordError,
-	map,
-	method,
-	type NativeWatchable,
-	NO_THING,
-	obj,
 	PersonId,
 	type PiRoamPrincipal,
 	query,
+	Request,
 	type RequestId,
 	reportError,
 	SessionId,
-	ShareList,
 	str,
-	until,
-	type Watchable,
-	Workspace,
 	withCancel,
+	withTicks,
 } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
-import { People, RequestOutcomeOf, ServerRuntime, SessionAccess, Things } from "@earendil-works/pi-roam/v1/server";
-import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import { People, RequestOutcomeOf, ServerRuntime, Things } from "@earendil-works/pi-roam/v1/server";
 import { alertPayload } from "./alert.ts";
-import { type AlertKind, ViewingBody, ViewOpen } from "./contract.ts";
-import { AlertFeed, Ended, Read } from "./own.ts";
+import { type AlertKind, BEAT_MS, ViewOpen } from "./contract.ts";
+import { Alerts } from "./own.server.ts";
+import { AlertFeed, type Ended } from "./own.ts";
 import { webPushPlugin } from "./plugin.ts";
 import { Push } from "./push.ts";
 import { RETRY_DELAYS_MS } from "./send.ts";
+import { mayRead, nameOf, starterOf } from "./session-reads.ts";
+import { SIGHT_MS, SUDO_REQUEST, sudoAlerts, type Waits } from "./sudo.ts";
 import { Viewing } from "./viewing.ts";
-
-const OfSession = { session: SessionId };
-
-export const Alerts = webPushPlugin.local("alerts", {
-	version: 1,
-	params: {},
-	members: {
-		/** A session's worker started following it: how far each of its conversations was read. */
-		open: method(obj(OfSession), map(int())),
-		/** Takes a stretch of a transcript a worker read. */
-		read: method(obj({ ...OfSession, read: Read })),
-		/** Takes how the session's agents came to rest. */
-		ended: method(obj({ ...OfSession, ended: Ended })),
-		/** Takes a view's word on whether `person` can see a session. */
-		viewing: method(obj({ person: PersonId, viewing: ViewingBody })),
-		/** Forgets a session removed for good; safe to repeat. */
-		forgetSession: method(obj(OfSession)),
-		/** Forgets `persons`; safe to repeat. */
-		forgetPersons: method(obj({ persons: arr(PersonId) })),
-	},
-});
 
 /** The people who started a session or wrote in it. */
 const Participants = webPushPlugin.table("participants", {
@@ -106,11 +81,14 @@ const Told = webPushPlugin.table("told", {
 /** The most rows of a session read at once: its people, its conversations, its open requests. */
 const ROWS_MAX = 1000;
 
-/** Serves `Alerts` and the workers' `AlertFeed` on `host`; tests hand in shorter waits before a retry. */
-export function serveAlerts(
-	host: FacetHost<PiRoamPrincipal>,
-	retryDelaysMs: readonly number[] = RETRY_DELAYS_MS,
-): void {
+/** What `Waits` are in a Pi: its pages speak every `BEAT_MS`. */
+const WAITS: Waits = { retryDelaysMs: RETRY_DELAYS_MS, sightMs: SIGHT_MS, reconnectMs: BEAT_MS + 3000 };
+
+/** No sudo requests: one value, so an unchanged one is no change. */
+const NONE: readonly RequestId[] = [];
+
+/** Serves `Alerts` and the workers' `AlertFeed` on `host`. */
+export function serveAlerts(host: FacetHost<PiRoamPrincipal>, waits: Waits = WAITS): void {
 	host.serve(Alerts, (_params, self) => {
 		const participants = self.table(Participants);
 		const reads = self.table(Reads);
@@ -126,6 +104,10 @@ export function serveAlerts(
 			return views;
 		});
 		const viewing = new Viewing((view, person) => openViews.value[view] === person);
+		self.on(openViews, () => {
+			viewing.pagesChanged(epochNow());
+			sudo.wake();
+		});
 		/** The alert each session is sending now: a newer one takes its place. */
 		const sending = new Map<SessionId, symbol>();
 		/** The sends under way end with this object. */
@@ -136,6 +118,8 @@ export function serveAlerts(
 		/** Runs `work` as the server: a worker's call may not ask what only the server may. */
 		const asServer = <T>(work: (ctx: Ctx<PiRoamPrincipal>) => Promise<T>, context: Context) =>
 			runtime.value.host.root(work, context);
+		const sudo = sudoAlerts(self, { viewing, asServer, waits });
+		self.onLive((ctx) => sudo.live(ctx));
 
 		const forgetSession = (session: SessionId, ctx: Context) => {
 			viewing.forgetSession(session);
@@ -144,6 +128,7 @@ export function serveAlerts(
 				tx.deleteWhere(reads, (row) => eq(row.session, session));
 				tx.deleteWhere(openRequests, (row) => eq(row.session, session));
 				tx.deleteWhere(told, (row) => eq(row.session, session));
+				sudo.forgetSession(tx, session);
 				return null;
 			}, ctx);
 		};
@@ -193,7 +178,7 @@ export function serveAlerts(
 			ctx: Ctx<PiRoamPrincipal>,
 		): Promise<void> => {
 			let devices: string[] | undefined;
-			for (const wait of [0, ...retryDelaysMs]) {
+			for (const wait of [0, ...waits.retryDelaysMs]) {
 				if (wait > 0) await delay(wait, undefined, { signal: ctx.abortSignal });
 				const payload = (await current(ctx)) ? await payloadFor(person, session, kind, ctx) : undefined;
 				if (payload === undefined) return;
@@ -227,6 +212,8 @@ export function serveAlerts(
 		};
 
 		return {
+			unaddressed: sudo.unaddressed,
+			addressed: sudo.addressed,
 			open: ({ session }, context) =>
 				asServer(async (ctx) => {
 					const mine = query(Reads).where((row) => eq(row.session, session));
@@ -238,8 +225,9 @@ export function serveAlerts(
 					await forgetIfRemoved(session, ctx);
 					return Object.fromEntries(items.map(({ conversation, through }) => [conversation, through]));
 				}, context),
-			read: ({ session, read: { conversation, through, persons, requests, live } }, context) =>
+			read: ({ session, read: { conversation, through, persons, requests: cards, live } }, context) =>
 				asServer(async (ctx) => {
+					const requests = cards.map(({ request }) => request);
 					// Only a request asks whether others still wait.
 					const waiting = requests.length === 0 ? [] : await openNow(session, ctx);
 					const added = await stillOpen(
@@ -250,15 +238,26 @@ export function serveAlerts(
 					const people = await ctx.get(People, {});
 					const here: PersonId[] = [];
 					for (const person of persons) if ((await people.named({ person }, ctx)) !== null) here.push(person);
-					await self.tx(async (tx) => {
+					const posted = cards.flatMap(({ request, asked }) =>
+						asked?.type === SUDO_REQUEST && added.includes(request) ? [{ request, ...asked }] : [],
+					);
+					// With how far was read, so a report that got lost comes again whole. A sudo request is told of also where
+					// it was there before (`live`): the last worker stopped before it could report it.
+					const kept = await self.tx(async (tx) => {
 						const before = await tx.get(reads, { session, conversation });
 						if (before === undefined || before.through < through)
 							tx.put(reads, { session, conversation, through });
 						for (const person of here) tx.put(participants, { session, person });
 						for (const request of added) tx.put(openRequests, { session, request });
+						if (posted.length === 0) return [];
+						const mine = query(Participants).where((row) => eq(row.session, session));
+						// A page is of what was committed before.
+						const { items } = await tx.page(participants, mine, ROWS_MAX);
+						return sudo.keep(tx, session, posted, new Set([...items.map(({ person }) => person), ...here]));
 					}, ctx);
 					await forgetIfRemoved(session, ctx);
-					if (live && added.length > 0 && waiting.length === 0) alert(session, "needs_input");
+					for (const request of kept) sudo.follow(request);
+					if (live && added.length > posted.length && waiting.length === 0) alert(session, "needs_input");
 					return null;
 				}, context),
 			ended: ({ session, ended: { kind, key } }, context) =>
@@ -276,6 +275,7 @@ export function serveAlerts(
 				}, context),
 			viewing: async ({ person, viewing: said }) => {
 				viewing.hear(person, said, epochNow());
+				sudo.wake();
 				return null;
 			},
 			forgetSession: ({ session }, ctx) => forgetSession(session, ctx),
@@ -283,16 +283,33 @@ export function serveAlerts(
 				viewing.forgetPersons(persons);
 				return self.tx((tx) => {
 					tx.deleteWhere(participants, (row) => inArray(row.person, persons));
+					sudo.forgetPersons(tx, persons);
 					return null;
 				}, ctx);
 			},
 		};
 	});
 
-	host.serve(ViewOpen, () => ({}), {
-		admit: (_params, principal) =>
-			constant(principal.kind === "person" ? allow({}) : deny("web-push: only people look at sessions")),
-	});
+	host.serve(
+		ViewOpen,
+		(_params, principal, _admitted, self) => {
+			if (principal.kind !== "person") return {};
+			const { person } = principal;
+			const alerts = self.get(Alerts, {});
+			// Pi says whom it asks to that person alone: this object is held by a page they are signed in on, and asks as
+			// them. It learns only whether they may respond, and reads nothing of the request.
+			const unaddressed = self.derive([alerts.unaddressed], ([requests]) => requests[person] ?? NONE);
+			self.on(unaddressed, async ({ value: requests }, ctx) => {
+				for (const request of requests)
+					if (await mayRespond(request, ctx)) await alerts.addressed({ request, person }, ctx);
+			});
+			return {};
+		},
+		{
+			admit: (_params, principal) =>
+				constant(principal.kind === "person" ? allow({}) : deny("web-push: only people look at sessions")),
+		},
+	);
 
 	host.serve(
 		AlertFeed,
@@ -315,59 +332,12 @@ export function serveAlerts(
 	);
 }
 
-/** Whether `person` may read `session` now: not once it is archived or removed, nor once their role is gone. */
-async function mayRead(session: SessionId, person: PersonId, ctx: Ctx<PiRoamPrincipal>): Promise<boolean> {
-	const access = await ctx.get(SessionAccess, { session, callerKey: callerKeyOf({ kind: "person", person }) });
-	const answer = await firstOf(access, access.answer, ctx);
-	return answer?.ticks.includes("read") === true;
-}
-
-/**
- * The person who made `session`: its maker's own row in Share. `undefined`: an agent made it, or it is gone. Of an owner
- * Share says only that they are one, whatever gave them a row of their own here: the maker, where nobody else is.
- */
-async function starterOf(session: SessionId, ctx: Ctx<PiRoamPrincipal>): Promise<PersonId | undefined> {
-	const list = await unlessGone(async () => {
-		const share = await ctx.get(ShareList, { workspace: session, thing: NO_THING });
-		return firstOf(share, share.list, ctx);
-	});
-	const own = list?.rows.filter(({ rowHere, party }) => rowHere && party.kind === "person") ?? [];
-	const maker = own.find(({ by }) => by.kind === "system" && by.as === "maker") ?? own.find(({ owner }) => owner);
-	return maker?.party.kind === "person" ? maker.party.person : undefined;
-}
-
-/** The name of `session` now; `undefined` once it is archived or removed. */
-async function nameOf(session: SessionId, ctx: Ctx<PiRoamPrincipal>): Promise<string | undefined> {
-	const info = await unlessGone(async () => {
-		const place = await ctx.get(Workspace, { workspace: session });
-		return firstOf(place, place.info, ctx);
-	});
-	return info?.kind === SessionWorkspace.name ? info.name : undefined;
-}
-
-/** What `read` answers; `undefined` where the server is refused, as it is of a workspace archived or removed. */
-async function unlessGone<T>(read: () => Promise<T>): Promise<T | undefined> {
+/** Whether Pi lets the person `ctx` acts as respond to `request`: it asks them, and they still may. */
+async function mayRespond(request: RequestId, ctx: Ctx<PiRoamPrincipal>): Promise<boolean> {
 	try {
-		return await read();
+		return withTicks(await ctx.get(Request, { request }), "respond") !== undefined;
 	} catch (error) {
-		if (isChordError(error, "forbidden")) return undefined;
+		if (isChordError(error, "forbidden")) return false;
 		throw error;
-	}
-}
-
-/** The first value of `ref`'s `member`; `undefined` if `ref` ends before it has one. */
-async function firstOf<T>(
-	ref: { readonly state: NativeWatchable<{ readonly kind: string }> },
-	member: Watchable<T>,
-	context: Context,
-): Promise<T | undefined> {
-	const scope = withCancel(context);
-	try {
-		return await Promise.race([
-			until(member, () => true, scope.context),
-			until(ref.state, ({ kind }) => kind !== "live", scope.context).then(() => undefined),
-		]);
-	} finally {
-		scope.cancel();
 	}
 }

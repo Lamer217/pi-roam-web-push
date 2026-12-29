@@ -1,3 +1,19 @@
+## [0.3.0]
+
+### Added
+
+- Each request of the *Sudo with approval* plugin alerts by itself: "Needs your approval to run a command as root". It
+  comes once per device, and while you have the session in sight it waits until you leave, for 60 s at most. The
+  **Needs your input** switch turns it off.
+- In a Pi with more than one person it reaches you only while a page of yours has some session open, as only that page
+  can learn whether Pi asks you. The README lists what else can keep it from coming.
+
+### Changed
+
+- A sudo request no longer alerts as "Needs your input". All other alerts are as before.
+
+Devices need no reopening after the update from 0.2.0.
+
 ## [0.2.0]
 
 ### Added

@@ -1,10 +1,12 @@
 // Who has a session in sight now: a visible view counts for a fixed time after its last beat, hidden and older
-// beats stop counting what they follow, and each person keeps only their newest views.
+// beats stop counting what they follow, and each person keeps only their newest views. And how long a sudo request's alert
+// waits for them.
 import assert from "node:assert/strict";
-import { it } from "node:test";
+import { describe, it } from "node:test";
 import type { SessionId } from "@earendil-works/pi-roam/v1";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import type { ViewingBody } from "../contract.ts";
+import { SIGHT_MS, waitFor } from "../sudo.ts";
 import { VIEWING_TTL_MS, Viewing } from "../viewing.ts";
 
 const ANN = ids.person("ann");
@@ -126,4 +128,33 @@ it("keeps at most 64 views per person, dropping the one heard longest ago first"
 	for (const [i, session] of sessions.slice(2, 64).entries())
 		assert.equal(viewing.sees(ANN, session, 2_000), true, String(i + 2));
 	assert.equal(viewing.sees(ANN, sessions[64]!, 2_000), true);
+});
+
+describe("a sudo request raised while its person looks", () => {
+	const RAISED = 1_000_000;
+	/** How long its alert still waits at `now`, where the page spoke last at `spoke`, as visible. */
+	const waits = (spoke: number, now: number) => {
+		const viewing = new Viewing(() => true);
+		viewing.hear(ANN, word(ONE, VIEW_A, true, 1), spoke);
+		const seenUntil = viewing.seenUntil(ANN, ONE, now);
+		return waitFor({ raisedAt: RAISED, seenUntil, sightMs: SIGHT_MS }, now);
+	};
+
+	it("waits 60 s for them at most, however often their page speaks", () => {
+		assert.equal(waits(RAISED + 59_999, RAISED + 59_999), 1);
+		assert.equal(waits(RAISED + 60_000, RAISED + 60_000), 0);
+	});
+
+	it("waits until 40 s after a frozen page's last word, or the 60 s if they end first", () => {
+		assert.equal(waits(RAISED, RAISED), 40_000);
+		assert.equal(waits(RAISED, RAISED + 39_999), 1);
+		assert.equal(waits(RAISED, RAISED + 40_000), 0);
+		assert.equal(waits(RAISED - 12_000, RAISED), 28_000);
+		assert.equal(waits(RAISED + 30_000, RAISED + 30_000), 30_000);
+	});
+
+	it("waits for nobody else's view, nor for a request found long after", () => {
+		assert.equal(waitFor({ raisedAt: RAISED, seenUntil: 0, sightMs: SIGHT_MS }, RAISED), 0);
+		assert.equal(waits(RAISED + 290_000, RAISED + 290_000), 0);
+	});
 });
