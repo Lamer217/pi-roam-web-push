@@ -1,7 +1,7 @@
 {
 	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
 	"name": "web-push",
-	"version": "0.3.1",
+	"version": "0.3.2",
 	"title": "Web Push",
 	"description": "Notifications on your devices when a session you started or wrote in finishes, needs your input or fails while you aren't looking at it."
 }

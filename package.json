@@ -1,6 +1,6 @@
 {
 	"name": "@lamer217/pi-roam-web-push",
-	"version": "0.3.1",
+	"version": "0.3.2",
 	"description": "Notifications on your devices when a session you started or wrote in finishes, needs your input or fails while you aren't looking at it.",
 	"keywords": [
 		"pi-roam-plugin"
@@ -12,7 +12,9 @@
 		"/*.ts",
 		"/*.tsx",
 		"/plugin.json",
-		"/CHANGELOG.md"
+		"/CHANGELOG.md",
+		"/docs/desktop.png",
+		"/docs/phone.png"
 	],
 	"exports": {
 		"./contract": "./contract.ts"

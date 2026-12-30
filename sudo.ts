@@ -1,5 +1,5 @@
-// The alerts of sudo requests (server only): each request the sudo plugin asks a session's Admins (`SUDO_REQUEST`) alerts
-// by itself, once on each device, beside whatever else the session waits for.
+// The alerts of sudo requests (server only): each request of the sudo plugin (`isSudoRequest`) alerts by itself, once on
+// each device, beside whatever else the session waits for.
 //
 // Whom Pi asks is fixed as the request is raised: someone who becomes an Admin later can't approve it, nor an owner who
 // was only a fallback. Pi tells server code nothing of that, so nobody is alerted until it is known, in one of two ways:
@@ -53,8 +53,11 @@ import { ALERT_TTL_SECONDS } from "./send.ts";
 import { approverOf, nameOf } from "./session-reads.ts";
 import type { Viewing } from "./viewing.ts";
 
-/** The type of the sudo plugin's requests. Its name is all this plugin knows of that one, which may be missing. */
-export const SUDO_REQUEST = "roam.sudo.run";
+/** The types of the sudo plugin's requests, which was `roam.sudo` and is `lamer217.sudo` now. */
+const SUDO_REQUESTS: readonly string[] = ["lamer217.sudo.run", "roam.sudo.run"];
+
+/** Whether requests of `type` are the sudo plugin's. Its name is all this plugin knows of that one, which may be missing. */
+export const isSudoRequest = (type: string): boolean => SUDO_REQUESTS.includes(type);
 
 /** The longest an alert waits for someone who has the session in sight, in ms after the request was raised. */
 export const SIGHT_MS = 60_000;

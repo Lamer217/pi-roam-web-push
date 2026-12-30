@@ -47,7 +47,7 @@ import { webPushPlugin } from "./plugin.ts";
 import { Push } from "./push.ts";
 import { RETRY_DELAYS_MS } from "./send.ts";
 import { mayRead, nameOf, starterOf } from "./session-reads.ts";
-import { SIGHT_MS, SUDO_REQUEST, sudoAlerts, type Waits } from "./sudo.ts";
+import { isSudoRequest, SIGHT_MS, sudoAlerts, type Waits } from "./sudo.ts";
 import { Viewing } from "./viewing.ts";
 
 /** The people who started a session or wrote in it. */
@@ -239,7 +239,9 @@ export function serveAlerts(host: FacetHost<PiRoamPrincipal>, waits: Waits = WAI
 					const here: PersonId[] = [];
 					for (const person of persons) if ((await people.named({ person }, ctx)) !== null) here.push(person);
 					const posted = cards.flatMap(({ request, asked }) =>
-						asked?.type === SUDO_REQUEST && added.includes(request) ? [{ request, ...asked }] : [],
+						asked !== undefined && isSudoRequest(asked.type) && added.includes(request)
+							? [{ request, ...asked }]
+							: [],
 					);
 					// With how far was read, so a report that got lost comes again whole. A sudo request is told of also where
 					// it was there before (`live`): the last worker stopped before it could report it.

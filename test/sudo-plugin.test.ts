@@ -1,5 +1,6 @@
-// The real sudo plugin, 0.3.0, beside this one: whole Pis with real session workers, whose agents call `sudo_run`. Run it
-// with that plugin's folder in `ROAM_SUDO`; without it these cases are skipped, as this plugin needs none.
+// The real sudo plugin, 0.3.0, beside this one: whole Pis with real session workers, whose agents call `sudo_run`. That
+// version is still `roam.sudo`; `sudo.test.ts` has the new name, `lamer217.sudo`, on a stand-in. Run it with that plugin's
+// folder in `ROAM_SUDO`; without it these cases are skipped, as this plugin needs none.
 //
 // Nothing here starts the machine's sudo. The plugin loaded is the copy its own tests make, whose one path to sudo names
 // their stand-in (`test/fake.ts` there); each case checks so first. That stand-in asks for no password here, and no
@@ -32,7 +33,7 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { callAnswer, callsAnswer, type PagePerson, person, type TestServer } from "@earendil-works/pi-roam/v1/testing";
 import { ViewOpen } from "../contract.ts";
-import { SUDO_REQUEST } from "../sudo.ts";
+import { isSudoRequest } from "../sudo.ts";
 import { rowsOf } from "./alerts-world.ts";
 import { asking } from "./client.ts";
 import { spiedCopy } from "./plugin-copy.ts";
@@ -146,7 +147,8 @@ describe("beside the real sudo plugin", { skip: ROAM_SUDO === undefined && "ROAM
 
 	it("tells of its request once, by its type, and of the run's end as ever", async () => {
 		const one = await asked();
-		assert.equal(one.view.type, SUDO_REQUEST);
+		assert.equal(one.view.type, "roam.sudo.run");
+		assert.ok(isSudoRequest(one.view.type));
 		await until(() => spied.length === 1);
 		await until(() => rows("sudo-people", one.session).length === 0);
 		assert.equal(fake.started().length, 0);

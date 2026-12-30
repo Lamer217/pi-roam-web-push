@@ -1,29 +1,45 @@
 # Web Push
 
-Notifications on a person's devices when a Pi Roam session they started or wrote in finishes, needs their input or
-fails while they aren't looking at it. For Pi Roam 1.12.0, with no change to Pi Roam.
+A [Pi Roam](https://pi.dev) plugin that sends a notification to your phone or computer when a session you started or
+wrote in finishes, needs your input or fails while you aren't looking at it. It is a community plugin, not an official
+Pi Roam or Earendil plugin.
+
+- **On each device you enable**, also with Pi closed, through the browser's own Web Push.
+- **A switch per alert** on each device: Finished, Needs your input, Failed.
+- **Quiet while you look:** a session you have in sight alerts none of your devices.
+- **A tap opens the session**, inside the open Pi if there is one.
+- **An approval to run a command as root** alerts by itself, if you use the [sudo plugin](#sudo-requests).
+
+![The Web Push page on a desktop: the device is On, with the buttons Send test notification to this device and Disable on this device, a switch each for Finished (off), Needs your input (on) and Failed (on), and when the last test was sent](docs/desktop.png)
+
+<img src="docs/phone.png" width="300" alt="The same page on a phone, with the two buttons above each other and the three alert switches below them">
+
+The person and the device's state in the pictures are made up.
 
 ## Install
 
-You need Pi Roam 1.12 or newer. On the machine it runs on:
+You need Pi Roam 1.12 or newer. On the machine it runs on, from npm:
+
+```sh
+pi-roam plugin install npm:@lamer217/pi-roam-web-push
+```
+
+Or from GitHub, which follows the repository:
 
 ```sh
 pi-roam plugin install git:github.com/Lamer217/pi-roam-web-push
 ```
 
-That follows the repository. To stay on one version, name its tag:
+To stay on one version, name its tag:
 
 ```sh
-pi-roam plugin install git:github.com/Lamer217/pi-roam-web-push@v0.3.1
+pi-roam plugin install git:github.com/Lamer217/pi-roam-web-push@v0.3.2
 ```
 
-Or use **Add plugin** on the Plugins page with the same `git:` source. If the Plugins page shows the plugin as pending,
-press **Apply**. It needs no restart: its dependencies are bundled into it. (`supports-color` is one only because
-`web-push`'s `debug` names it, and the bundler has to find it.)
+Or use **Add plugin** on the Plugins page with one of these sources (`npm:…` or `git:…`). If the Plugins page shows the
+plugin as pending, press **Apply**. Pi needs no restart.
 
-In Pi Roam the plugin's name is `web-push`. The code is at
-[github.com/Lamer217/pi-roam-web-push](https://github.com/Lamer217/pi-roam-web-push), under the MIT License. To run a
-checkout instead, run `npm install --ignore-scripts --no-package-lock` in its folder and give that folder as the source.
+In Pi Roam the plugin's name is `web-push`.
 
 ## Use
 
@@ -46,7 +62,7 @@ The state is **On** only while the browser and the server both hold the subscrip
 | Finished | the main agent answered, and for 1.2 s nothing in the session works or is due: no subagent, no task, no scheduled wake, no open request |
 | Needs your input | an agent of the session, a subagent too, asks a question or for an approval; once while any request is open, however many there are |
 | Failed | the main agent's run ended with an error; told at once, also beside an open request |
-| Needs your approval to run a command as root | the [sudo plugin](#sudo-requests) asks for a command; each request by itself |
+| Needs your approval to run a command as root | the [sudo plugin](#sudo-requests) asks to run one; each request by itself |
 
 - **Never:** a run someone stopped, a subagent's own end, and anything from before the plugin or the session's worker
   started. An end is told once, also across a restart or an Apply. One that falls into the restart itself can be lost.
@@ -66,9 +82,10 @@ A request that server code raises by itself (`raiseAsServer`) has no card in a s
 
 ## Sudo requests
 
-The *Sudo with approval* plugin (`roam.sudo`) asks a session's Admins before a command runs as root. Each of its requests
-alerts by itself, whatever else the session waits for, and never as "Needs your input". This plugin works the same
-without that one, and knows only the type of its requests, `roam.sudo.run`, as Pi reports it.
+The *Sudo with approval* plugin asks people before a command runs as root. Each of its requests alerts by itself,
+whatever else the session waits for, and never as "Needs your input". Web Push doesn't need that plugin, and knows only
+the type of its requests as Pi reports it: `lamer217.sudo.run`, or `roam.sudo.run` from before that plugin was renamed.
+Both are treated alike.
 
 - **Once per request, person and device**, across retries, restarts and an Apply. A subagent's request that the main
   conversation shows too is one request.
@@ -82,9 +99,11 @@ without that one, and knows only the type of its requests, `roam.sudo.run`, as P
 
 ### Who is told, and who isn't
 
-Pi decides whom it asks when the request is raised. Someone who becomes an Admin later can't approve it, nor an owner who
-is only a fallback for the session's own Admins. Pi doesn't tell a server plugin whom it asked, so this one alerts a
-person who started the session or wrote in it only once that is certain:
+Whom a request asks is fixed when it is raised: all of the session's Admins, or only the people the sudo plugin names,
+such as the Pi's owner. An Admin who isn't among them can't approve it and gets no alert, whatever pages they have open.
+
+**A server plugin can't list whom a request asks:** Pi tells each person only about themselves. So Web Push alerts a
+person who started the session or wrote in it only once it is certain that Pi asks them:
 
 1. **They are the only person with a role anywhere in this Pi**, and were before the request was raised. Nothing else is
    needed: this is a Pi with one owner and nobody else.
@@ -95,6 +114,11 @@ person who started the session or wrote in it only once that is certain:
 no alert.** The alert waits for one until the request is settled. The first rule also fails, and the second is needed,
 if the others lost their last role only after the request was raised, or if Pi restarted or the plugin was applied in
 the moment between the request and the plugin's learning of it.
+
+Two kinds of people get no alert though Pi asks them, and find the request in Pi:
+
+- someone who neither started the session nor wrote in it, also the Pi's owner;
+- someone who isn't an Admin of the session, should the sudo plugin ask such a person.
 
 ### What can't be promised
 
@@ -135,6 +159,9 @@ The push service sees which device gets a message and when; what it says is encr
 
 ## Update, and back
 
+**From 0.3.1:** update the plugin and press **Apply** on the Plugins page. Devices stay enabled and need no reopening.
+Do it before the sudo plugin becomes `lamer217.sudo`: 0.3.1 tells of its requests as "Needs your input".
+
 **From 0.3.0:**
 
 1. Put the new files in the plugin's folder (or `pi-roam plugin update` the `git:` source) and press **Apply** on the
@@ -157,7 +184,8 @@ A request that 0.2.0 already told of as "Needs your input" isn't told of again.
 it the new service worker, without which a tap only opens Pi and one alert replaces the last whatever its session.
 
 **Back:** put the earlier version's files back and Apply. Each version only adds tables, so the earlier ones run on the
-same store. 0.2.0 then tells of a sudo request as "Needs your input" again, and 0.1.0 sends only the test.
+same store. 0.3.1 and 0.3.0 then tell of a `lamer217.sudo.run` request as "Needs your input", 0.2.0 of every sudo
+request, and 0.1.0 sends only the test.
 
 ## Turn off or uninstall
 
@@ -171,18 +199,27 @@ no step that clears them at an uninstall.
 ```sh
 npm install --ignore-scripts --no-package-lock
 npm run format
-npm run check
+npm run check      # types, Biome, pi-roam plugin check
 npm test
-CHROMIUM_BIN=/usr/bin/google-chrome npm run test:page
+npm run test:page  # needs Chrome or Chromium; CHROMIUM_BIN names one it doesn't find by itself
 ```
+
+To run a checkout, install its packages as above and give its folder as the plugin's source.
 
 `worker.ts` watches a session on its own worker, `rest.ts` holds the rule for when its work ended, `alerts.ts` decides on
 the server who is told, and `sudo.ts` does so for sudo requests. `page-hold.tsx` is what runs on every page.
 
-`ROAM_SUDO=<folder of the sudo plugin 0.3.0> npm test` also runs the cases beside the real one. They load a copy of it
-whose only sudo is the stand-in of its own tests, and start no other.
+The tests of sudo requests use stand-ins for that plugin under both of its names. `ROAM_SUDO=<folder of roam.sudo 0.3.0>
+npm test` also runs the cases beside the real one, in that version under its old name. They load a copy of it whose only
+sudo is the stand-in of its own tests, and start no other.
 
 `npm run test:page` opens a real Chrome; `test/page/alerts.test.ts` also runs a real session worker. No test reaches a
 push service. The tests load a copy of the plugin outside this folder: a build bundles dependencies from the plugin's own
 `node_modules`, and the copy's holds only the runtime ones. Pi Roam, here a dev dependency, stays out of it, as a build
 refuses its contract files (`/v1/server/secrets`) from there.
+
+`supports-color` is a dependency only because `web-push`'s `debug` names it, and the bundler has to find it.
+
+## License
+
+[MIT](LICENSE)

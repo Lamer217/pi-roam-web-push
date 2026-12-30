@@ -1,8 +1,9 @@
-// The alerts of sudo requests, with a real session, its worker's own facet and the real store. The request is a stand-in
-// of the sudo plugin's own name and rules (`plugins/sudo`), its card placed as the sessions plugin places it;
-// `sudo-plugin.test.ts` has the real plugin. "Nothing was sent" is shown by what is sent next, or by the plugin having
-// nobody left to tell.
+// The alerts of sudo requests, with a real session, its worker's own facet and the real store. The requests are stand-ins
+// of the sudo plugin's old and new name and its rules (`plugins/sudo`, `plugins/lamer217-sudo`), their cards placed as the
+// sessions plugin places them; `sudo-plugin.test.ts` has the real plugin. "Nothing was sent" is shown by what is sent
+// next, or by the plugin having nobody left to tell.
 import assert from "node:assert/strict";
+import { randomInt } from "node:crypto";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -10,20 +11,30 @@ import {
 	BACKGROUND_CONTEXT as context,
 	type EpochMs,
 	epochNow,
+	type PersonId,
 	Question,
 	Request,
 	type RequestId,
+	SessionRequestWrites,
 	uuidv7,
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
 import { RequestOutcomeOf } from "@earendil-works/pi-roam/v1/server";
-import { agentAsks, type PagePerson, person, type TestHarness, thingsStore } from "@earendil-works/pi-roam/v1/testing";
+import {
+	agentAsks,
+	type PagePerson,
+	person,
+	ROOT_CONVERSATION,
+	type TestHarness,
+	thingsStore,
+} from "@earendil-works/pi-roam/v1/testing";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-roam/v1/worker";
 import { Alerts, type Outgoing, outgoing } from "../own.server.ts";
 import type { Read } from "../own.ts";
-import { SUDO_REQUEST } from "../sudo.ts";
+import { isSudoRequest } from "../sudo.ts";
 import { alertsWorlds, type World } from "./alerts-world.ts";
 import { DEVICE } from "./client.ts";
+import { RenamedSudoStandIn } from "./plugins/lamer217-sudo/request.ts";
 import { SudoStandIn } from "./plugins/sudo/request.ts";
 
 // Words of a request that must stay in it.
@@ -31,6 +42,11 @@ const COMMAND = "zebra-command";
 const REASON = "quokka-reason";
 const SUDO = "Needs your approval to run a command as root";
 const INPUT = "Needs your input";
+
+/** The sudo plugin's request under its old name and its new one. */
+const SUDO_TYPES = [SudoStandIn, RenamedSudoStandIn];
+/** Which request the agent asks, the old name's by default, and `to` whom: by default all whom Pi would ask. */
+type Asking = { readonly type?: typeof SudoStandIn; readonly to?: PersonId[] };
 
 const PHONE = "5d2c4c0e-52a5-4b5e-8f39-1a2b3c4d5e6f";
 const VIEW = "0c1d2e3f-0000-4000-8000-000000000001";
@@ -58,12 +74,27 @@ const until = async (done: () => boolean | Promise<boolean>) => {
 const toTell = (request: RequestId) => world.rows("sudo-people").filter((row) => row.request === request);
 
 /** Has the session's agent ask, without its card. */
-const raise = (harness = h): Promise<RequestId> =>
-	agentAsks(world.server.host, harness.session, SudoStandIn, { input: { command: COMMAND }, why: REASON }, context);
+const raise = ({ type = SudoStandIn, to }: Asking = {}): Promise<RequestId> => {
+	const { host } = world.server;
+	const { session } = h;
+	const ask = { input: { command: COMMAND }, why: REASON };
+	if (to === undefined) return agentAsks(host, session, type, ask, context);
+	// `agentAsks` can't name whom to ask: this is its raise, with them.
+	const origin = { conversation: ROOT_CONVERSATION, toolCall: "ask" };
+	const invocation = String(randomInt(2 ** 40, 2 ** 48 - 1));
+	return host.root(
+		async (ctx) => {
+			const writes = await ctx.get(SessionRequestWrites, { session });
+			return (await writes.raise({ ...ask, type: type.name, to, origin, invocation }, ctx)).request;
+		},
+		context,
+		{ principal: { kind: "worker", session } },
+	);
+};
 
 /** Places the card of `request`, from which the plugin's worker learns of it. */
-async function placeCard(request: RequestId, harness = h): Promise<void> {
-	const root = await (await harness.harness(context)).durable.root(context);
+async function placeCard(request: RequestId): Promise<void> {
+	const root = await (await h.harness(context)).durable.root(context);
 	const card = await root.submit(
 		{ type: "write", entry: { kind: "pi.things.request", data: { request, toolCall: "ask" } } },
 		context,
@@ -72,9 +103,9 @@ async function placeCard(request: RequestId, harness = h): Promise<void> {
 }
 
 /** Has the session's agent ask; the request, once the server knows of it. */
-async function asks(harness = h): Promise<RequestId> {
-	const request = await raise(harness);
-	await placeCard(request, harness);
+async function asks(asking?: Asking): Promise<RequestId> {
+	const request = await raise(asking);
+	await placeCard(request);
 	await until(() => world.rows("open-requests").some((row) => row.request === request));
 	return request;
 }
@@ -128,13 +159,20 @@ async function looking(who = world.boss, view = VIEW) {
 	return { say, close };
 }
 
-describe("a sudo request", () => {
-	it("is known by the type the sudo plugin gives it", () => {
-		assert.equal(SudoStandIn.name, SUDO_REQUEST);
-	});
+it("is known by the type the sudo plugin gives it, under its old name and its new one, and by no other", () => {
+	assert.deepEqual(
+		SUDO_TYPES.map(({ name }) => name),
+		["roam.sudo.run", "lamer217.sudo.run"],
+	);
+	for (const { name } of SUDO_TYPES) assert.ok(isSudoRequest(name), name);
+	for (const name of [Question.name, "sudo.run", "roam.sudo", "lamer217.sudo.runs"])
+		assert.ok(!isSudoRequest(name), name);
+});
 
+/** What holds of a request of either name. */
+const sudoRequest = (type: typeof SudoStandIn) => () => {
 	it("alerts at once with the title, the fixed phrase and the session, for as long as it can be answered", async () => {
-		await asks();
+		await asks({ type });
 		await world.sentInAll(1);
 		const [{ says, ttl, payload }] = world.sent as [World["sent"][number]];
 		assert.deepEqual(Object.keys(says).sort(), ["body", "session", "title"]);
@@ -142,21 +180,21 @@ describe("a sudo request", () => {
 		assert.ok(ttl > 840 && ttl < 900, `${ttl} s of the request's 15 minutes`);
 		const tables = ["sudo-requests", "sudo-people", "sudo-claims", "open-requests", "sends"];
 		const kept = JSON.stringify(tables.map((table) => world.rows(table)));
-		for (const word of [COMMAND, REASON, SUDO_REQUEST]) assert.ok(!`${payload}${kept}`.includes(word), word);
+		for (const word of [COMMAND, REASON, type.name]) assert.ok(!`${payload}${kept}`.includes(word), word);
 	});
 
 	it("alerts each time, beside other requests, and never says that input is needed", async () => {
 		await question();
 		await world.sentInAll(1);
-		await asks();
+		await asks({ type });
 		await world.sentInAll(2);
-		await asks();
+		await asks({ type });
 		await world.sentInAll(3);
 		assert.deepEqual(bodies(), [INPUT, SUDO, SUDO]);
 	});
 
 	it("is a request the session waits for, so an answer beside it is no finish", async () => {
-		const request = await asks();
+		const request = await asks({ type });
 		await world.sentInAll(1);
 		await finishes();
 		await respond(request, "decline");
@@ -169,7 +207,7 @@ describe("a sudo request", () => {
 	});
 
 	it("is the wait a question after it joins, as with any other request, and a failure is told beside it", async () => {
-		await asks();
+		await asks({ type });
 		await world.sentInAll(1);
 		await question();
 		h.respond([fauxAssistantMessage([], { stopReason: "error", errorMessage: "walrus-error" })]);
@@ -179,10 +217,10 @@ describe("a sudo request", () => {
 	});
 
 	it("reported beside a question leaves the question its own alert", async () => {
-		const both = [await raise(), await agentAsks(world.server.host, h.session, Question, ASK, context)];
+		const both = [await raise({ type }), await agentAsks(world.server.host, h.session, Question, ASK, context)];
 		const alerts = await world.server.host.get(Alerts, {}, context);
 		const now = epochNow();
-		const asked = { type: SUDO_REQUEST, raisedAt: now, expiresAt: (now + 60_000) as EpochMs };
+		const asked = { type: type.name, raisedAt: now, expiresAt: (now + 60_000) as EpochMs };
 		const read: Read = {
 			conversation: "77" as Read["conversation"],
 			through: 5,
@@ -196,14 +234,14 @@ describe("a sudo request", () => {
 	});
 
 	it("reported twice at the same time, and again later, alerts once", async () => {
-		const request = await raise();
+		const request = await raise({ type });
 		const alerts = await world.server.host.get(Alerts, {}, context);
 		const { raisedAt, expiresAt } = { raisedAt: epochNow(), expiresAt: (epochNow() + 60_000) as EpochMs };
 		const read: Read = {
 			conversation: "77" as Read["conversation"],
 			through: 5,
 			persons: [],
-			requests: [{ request, asked: { type: SUDO_REQUEST, raisedAt, expiresAt } }],
+			requests: [{ request, asked: { type: type.name, raisedAt, expiresAt } }],
 			live: true,
 		};
 		const report = () => alerts.read({ session: h.session, read }, context);
@@ -216,13 +254,13 @@ describe("a sudo request", () => {
 		await until(() => world.rows("sudo-requests").length === 0 && world.rows("sudo-claims").length === 0);
 		await report();
 		assert.deepEqual(world.rows("sudo-requests"), []);
-		await asks();
+		await asks({ type });
 		await world.sentInAll(2);
 		assert.equal(world.sent.length, 2);
 	});
 
-	it("that the last version told of as any other request isn't told of again", async () => {
-		const request = await raise();
+	it("that an earlier version told of as any other request isn't told of again", async () => {
+		const request = await raise({ type });
 		const alerts = await world.server.host.get(Alerts, {}, context);
 		const report = (asked?: Read["requests"][number]["asked"], live = true) => {
 			const read = { conversation: "77" as Read["conversation"], through: 5, persons: [], live };
@@ -231,9 +269,9 @@ describe("a sudo request", () => {
 		await report();
 		await world.sentInAll(1);
 		const raisedAt = epochNow();
-		await report({ type: SUDO_REQUEST, raisedAt, expiresAt: (raisedAt + 60_000) as EpochMs }, false);
+		await report({ type: type.name, raisedAt, expiresAt: (raisedAt + 60_000) as EpochMs }, false);
 		assert.deepEqual(world.rows("sudo-requests"), []);
-		await asks();
+		await asks({ type });
 		await world.sentInAll(2);
 		assert.deepEqual(bodies(), [INPUT, SUDO]);
 	});
@@ -243,9 +281,17 @@ describe("a sudo request", () => {
 		await world.subscribe(world.boss, "phone", PHONE);
 		await world.subscribe(world.boss, "quiet", VIEW);
 		await boss.configure({ finished: true, needsInput: false, failed: true }, VIEW);
-		await nobodyLeft(await asks());
+		await nobodyLeft(await asks({ type }));
 		assert.deepEqual(names(), ["boss", "phone"]);
 	});
+};
+for (const type of SUDO_TYPES) describe(`a ${type.name} request`, sudoRequest(type));
+
+it("of either name beside one of the other alerts by itself, once", async () => {
+	const requests = [];
+	for (const type of SUDO_TYPES) requests.push(await asks({ type }));
+	for (const request of requests) await nobodyLeft(request);
+	assert.deepEqual(bodies(), [SUDO, SUDO]);
 });
 
 const ASK = { input: { question: "Which?" }, why: "To go on" };
@@ -656,6 +702,51 @@ describe("whom Pi asks", () => {
 			[0],
 		);
 	});
+
+	for (const type of SUDO_TYPES) {
+		it(`is told of a ${type.name} request raised to them, and no other Admin, whatever pages are open`, async () => {
+			const [ann, ben, cy] = await three();
+			for (const who of [ann, ben]) await setRole(who, "admin");
+			const everyone = [world.boss, ann, ben, cy];
+			for (const who of everyone) await world.openView(who, uuidv7());
+			const request = await raise({ type, to: [ann.person] });
+			const may = [];
+			for (const who of everyone) may.push(await mayRespond(request, who));
+			assert.deepEqual(may, [false, true, false, false]);
+			await placeCard(request);
+			await world.sentInAll(1);
+			await until(() => toTell(request).length === 3);
+			// Nor by a page opened since.
+			await world.openView(ben, uuidv7());
+			await delay(300);
+			assert.deepEqual([names(), bodies()], [["ann"], [SUDO]]);
+			assert.ok(toTell(request).every(({ addressed }) => addressed === 0));
+			await respond(request, "decline", ann);
+			await until(() => world.rows("sudo-requests").length === 0);
+			assert.deepEqual(names(), ["ann"]);
+			// Ben's device and page are as good as Ann's: he is told of one that Pi asks him.
+			await asks({ type });
+			await until(() => names().includes("ben"));
+		});
+
+		it(`is told of a ${type.name} request raised to the owner alone, and no Admin beside them`, async () => {
+			const [ann] = await three();
+			await setRole(ann, "admin");
+			for (const who of [world.boss, ann]) await world.openView(who, uuidv7());
+			const request = await raise({ type, to: [world.boss.person] });
+			assert.deepEqual([await mayRespond(request, world.boss), await mayRespond(request, ann)], [true, false]);
+			await placeCard(request);
+			await world.sentInAll(1);
+			await until(() => toTell(request).length === 3);
+			await delay(300);
+			assert.deepEqual(names(), ["boss"]);
+		});
+
+		it(`is told of a ${type.name} request raised to the owner with no page open, where nobody else has a role`, async () => {
+			await nobodyLeft(await asks({ type, to: [world.boss.person] }));
+			assert.deepEqual([names(), bodies()], [["boss"], [SUDO]]);
+		});
+	}
 
 	it("is told only if they started the session or wrote in it", async () => {
 		const ann = await person(world.server, { name: "Ann", in: [h.workspace], role: "admin" }, context);

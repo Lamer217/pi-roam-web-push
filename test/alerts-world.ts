@@ -30,7 +30,10 @@ type Send = typeof webPush.sendNotification;
 type Factory = (...args: unknown[]) => object;
 type Call<A = object> = (args: A, ctx: object) => Promise<unknown>;
 
-const SUDO_STAND_IN = fileURLToPath(new URL("plugins/sudo", import.meta.url));
+/** The stand-ins of the sudo plugin, under its old name and its new one. */
+const SUDO_STAND_INS = ["sudo", "lamer217-sudo"].map((folder) =>
+	fileURLToPath(new URL(`plugins/${folder}`, import.meta.url)),
+);
 
 /** One notification handed to the push service: to which endpoint, saying what. */
 export type Sent = {
@@ -120,7 +123,7 @@ async function alertsWorld(worker: string) {
 		serveRoutes(host);
 	});
 	const options = {
-		plugins: [worker, SUDO_STAND_IN, TEST_MODEL_PROVIDER],
+		plugins: [worker, ...SUDO_STAND_INS, TEST_MODEL_PROVIDER],
 		facets: [{ name: "web-push", facet }],
 	};
 	let server = await testServer(options, context);

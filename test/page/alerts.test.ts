@@ -28,12 +28,14 @@ import { rowsOf } from "../alerts-world.ts";
 import { asking } from "../client.ts";
 import { spiedCopy } from "../plugin-copy.ts";
 import { FramingApp } from "../plugins/framing/plugin.ts";
+import { RenamedSudoStandIn } from "../plugins/lamer217-sudo/request.ts";
 import { SudoStandIn } from "../plugins/sudo/request.ts";
 import { scriptedSession, toldOf, writeTo } from "../session.ts";
 
 const { plugin, spied } = spiedCopy("{ retryDelaysMs: [1000, 2000, 4000], sightMs: 60_000, reconnectMs: 1000 }");
 const FRAMING = fileURLToPath(new URL("../plugins/framing", import.meta.url));
 const SUDO_STAND_IN = fileURLToPath(new URL("../plugins/sudo", import.meta.url));
+const RENAMED_SUDO_STAND_IN = fileURLToPath(new URL("../plugins/lamer217-sudo", import.meta.url));
 
 describe("an alert", { skip: BROWSER_SKIP }, () => {
 	let page: OpenedPage;
@@ -41,7 +43,7 @@ describe("an alert", { skip: BROWSER_SKIP }, () => {
 		spied.length = 0;
 		page = await openPage(
 			{
-				plugins: [plugin, FRAMING, SUDO_STAND_IN, TEST_MODEL_PROVIDER],
+				plugins: [plugin, FRAMING, SUDO_STAND_IN, RENAMED_SUDO_STAND_IN, TEST_MODEL_PROVIDER],
 				as: owner,
 				viewport: DESKTOP,
 				ownServer: "a session's worker of its own, and what the server remembers of who looks",
@@ -193,7 +195,8 @@ describe("an alert", { skip: BROWSER_SKIP }, () => {
 		await landed(at);
 	});
 
-	it("of a sudo request comes once the page is hidden, says so on the same notification, and a click goes there", async () => {
+	/** A sudo request of `type` comes once the page is hidden, says so on the same notification, and a click goes there. */
+	const sudoRequestComes = async (type: typeof SudoStandIn) => {
 		// Someone else is an Admin too: whom Pi asks is known only from the page, which holds the request as its person.
 		const { pi } = await thingsStore(page.server.host, context);
 		await person(page.server, { name: "Ben", in: [pi], role: "admin" }, context);
@@ -204,7 +207,7 @@ describe("an alert", { skip: BROWSER_SKIP }, () => {
 		await write(at);
 		await until(() => told(at) !== undefined);
 		const asked = { input: { command: "zebra-command" }, why: "quokka-reason" };
-		const request = await agentAsks(page.server.host, at, SudoStandIn, asked, context);
+		const request = await agentAsks(page.server.host, at, type, asked, context);
 		const toTell = () => rowsOf(page.server.dataDir, "sudo-people").filter((row) => row.request === request);
 		await until(() => toTell().some((row) => row.person === page.as.person && row.addressed === 1));
 		assert.equal(spied.length, 0);
@@ -219,7 +222,10 @@ describe("an alert", { skip: BROWSER_SKIP }, () => {
 		]);
 		await clicked(at);
 		assert.deepEqual(says(), [body]);
-	});
+	};
+	for (const type of [SudoStandIn, RenamedSudoStandIn])
+		it(`of a ${type.name} request comes once the page is hidden, and a click goes there`, () =>
+			sudoRequestComes(type));
 
 	/** The page's own word that it is hidden, as a locked phone's is. */
 	const hide = async () => {

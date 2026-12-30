@@ -1,3 +1,20 @@
+# Changelog
+
+## [0.3.2]
+
+### Added
+
+- Requests of the *Sudo with approval* plugin are recognized under its new name too: `lamer217.sudo.run` alerts just as
+  `roam.sudo.run` does, with "Needs your approval to run a command as root". Update before you change to the renamed
+  sudo plugin, as 0.3.1 tells of its requests as "Needs your input".
+- The plugin installs from npm as well: `pi-roam plugin install npm:@lamer217/pi-roam-web-push`.
+- The README has pictures of the app, and says who gets no alert of a sudo request.
+
+A sudo request can be raised to some of a session's Admins only, such as the Pi's owner. As before, only people Pi asks
+are alerted; tests now hold that for requests that name their recipients, under both names.
+
+Devices need no reopening for the update from 0.3.1.
+
 ## [0.3.1]
 
 ### Added
