@@ -7,7 +7,8 @@ import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { SessionView } from "@earendil-works/pi-roam/v1/transcript";
 import { navigate, useHeld, useMe, usePageView } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useRef, useState } from "react";
-import { BEAT_MS, OPEN_SESSION, SUBSCRIPTION_CHANGED, UUID_PATTERN, ViewOpen } from "./contract.ts";
+import { isSessionId, takeClick } from "./clicks.ts";
+import { BEAT_MS, OPEN_SESSION, SUBSCRIPTION_CHANGED, sessionPath, ViewOpen } from "./contract.ts";
 import { sayViewing, syncDevice } from "./device.ts";
 
 /** The page's one hold (`pageHold`). */
@@ -15,27 +16,85 @@ export function WebPushHold() {
 	useViewing(sessionShown(usePageView()), ALWAYS);
 	const me = useMe();
 	const person = me?.kind === "person" ? me.person : undefined;
+	const sync = useRef<() => void>(undefined);
 	useEffect(() => {
 		if (person === undefined) return;
 		const ended = new AbortController();
 		// A device out of reach now is tried again at the next page.
-		const sync = () => void syncDevice(person, ended.signal).catch(() => {});
-		const onMessage = ({ data }: MessageEvent<unknown>) => {
-			const { type, session } = (data ?? {}) as { readonly type?: unknown; readonly session?: unknown };
-			if (type === SUBSCRIPTION_CHANGED) sync();
-			if (type === OPEN_SESSION && typeof session === "string" && new RegExp(UUID_PATTERN).test(session))
-				navigate(`/at/w/${session}`);
-		};
-		sync();
-		// Absent where the page isn't secure: then there is no notification to click either.
-		const workers = navigator.serviceWorker as ServiceWorkerContainer | undefined;
-		workers?.addEventListener("message", onMessage);
+		const syncPerson = () => void syncDevice(person, ended.signal).catch(() => {});
+		sync.current = syncPerson;
+		syncPerson();
 		return () => {
+			sync.current = undefined;
 			ended.abort();
-			workers?.removeEventListener("message", onMessage);
 		};
 	}, [person]);
+	// Whoever is signed in, and before that is known: a message nobody listens for is lost.
+	useEffect(() => {
+		// Absent where the page isn't secure: then there is no notification to click either.
+		const workers = navigator.serviceWorker as ServiceWorkerContainer | undefined;
+		if (workers === undefined) return;
+		let leftAt = -Infinity;
+		const onLeave = () => {
+			leftAt = performance.now();
+		};
+		// Takes a followed click's note away once its step is sure to last, so nothing follows it again. A reload on its
+		// way loads the address from before the step: this page ends then, its timer too, and the next one finds the note.
+		let settling: number | undefined;
+		const settle = () => {
+			if (performance.now() - leftAt < LEAVING_MS) settling = window.setTimeout(settle, LEAVING_MS);
+			else takeClick().catch(() => {});
+		};
+		const onMessage = ({ data }: MessageEvent<unknown>) => {
+			const { type, session } = (data ?? {}) as { readonly type?: unknown; readonly session?: unknown };
+			if (type === SUBSCRIPTION_CHANGED) sync.current?.();
+			if (type !== OPEN_SESSION || !isSessionId(session)) return;
+			goTo(session);
+			clearTimeout(settling);
+			settling = window.setTimeout(settle, SETTLED_MS);
+		};
+		const onShown = () => {
+			if (document.visibilityState === "visible") followClick();
+		};
+		workers.addEventListener("message", onMessage);
+		window.addEventListener("beforeunload", onLeave);
+		document.addEventListener("visibilitychange", onShown);
+		window.addEventListener("pageshow", followClick);
+		followClick();
+		return () => {
+			clearTimeout(settling);
+			workers.removeEventListener("message", onMessage);
+			window.removeEventListener("beforeunload", onLeave);
+			document.removeEventListener("visibilitychange", onShown);
+			window.removeEventListener("pageshow", followClick);
+		};
+	}, []);
 	return null;
+}
+
+/** How long after a click's step the page would have been told of a reload asked for before it, in ms. */
+const SETTLED_MS = 500;
+
+/** How long a page told that it is left waits for the next one, in ms. A download tells it so too, and it stays. */
+const LEAVING_MS = 10_000;
+
+/** Goes to the session of a click whose message no page got, if there is one. Without storage there is none. */
+function followClick(): void {
+	takeClick().then(
+		(session) => {
+			if (session !== undefined) goTo(session);
+		},
+		() => {},
+	);
+}
+
+/** Goes to `session`, unless the page is there: at the address asked for or at the full one Pi puts in its place. */
+function goTo(session: string): void {
+	const path = sessionPath(session);
+	const { pathname, search } = location;
+	if (pathname + search === path) return;
+	if (pathname.startsWith("/w/") && pathname.endsWith(`/${session}`) && search === `?app=${CodingApp}`) return;
+	navigate(path);
 }
 
 const ALWAYS = () => true;

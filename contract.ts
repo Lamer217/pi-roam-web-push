@@ -17,6 +17,7 @@ import {
 	str,
 	union,
 } from "@earendil-works/pi-roam/v1";
+import { CodingApp } from "@earendil-works/pi-roam/v1/coding";
 import { webPushPlugin } from "./plugin.ts";
 
 /** The plugin's app: the page to enable, test and disable notifications on this device. */
@@ -104,9 +105,28 @@ export const ViewOpen = webPushPlugin.remote("view-open", {
 /** How often a page says again that a session is visible, in ms. */
 export const BEAT_MS = 12_000;
 
+/** A session's address in the coding app. Without an app named, Pi may open the session in another one, such as Home. */
+export const sessionPath = (session: string): string => `/at/w/${session}?app=${CodingApp}`;
+
 /** What the plugin's service worker posts to Pi's pages. */
 export const OPEN_SESSION = "web-push:open-session";
 export const SUBSCRIPTION_CHANGED = "web-push:subscription-changed";
+
+/**
+ * Where the service worker notes a click before it posts `OPEN_SESSION`, as a page still loading or about to reload
+ * loses the message: an IndexedDB database, its one object store, and the key there of the newest click,
+ * `{ session, at }` with `at` in ms since the epoch. A page takes it (`takeClick`).
+ */
+export const CLICKS_DB = "web-push.clicks";
+export const CLICKS_STORE = "clicks";
+export const CLICK_KEY = "newest";
+
+/**
+ * How long a noted click still leads to its session, in ms. Far longer than a phone takes to start Pi or Pi to connect
+ * again (it tries every 5 s at most), and short enough that a click never moves a person away from what they opened Pi
+ * for later.
+ */
+export const CLICK_TTL_MS = 60_000;
 
 /** What the server says of one person's one device. */
 export const PushStatus = obj({

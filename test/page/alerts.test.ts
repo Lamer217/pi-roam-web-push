@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT as context, Question, type SessionId } from "@earendil-works/pi-roam/v1";
+import { CodingApp } from "@earendil-works/pi-roam/v1/coding";
+import { HomeApp } from "@earendil-works/pi-roam/v1/home";
 import { SessionControl } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	agentAsks,
@@ -20,7 +22,7 @@ import {
 	TEST_MODEL_PROVIDER,
 	thingsStore,
 } from "@earendil-works/pi-roam/v1/testing";
-import { OPEN_SESSION } from "../../contract.ts";
+import { CLICK_KEY, CLICK_TTL_MS, CLICKS_DB, CLICKS_STORE, OPEN_SESSION, sessionPath } from "../../contract.ts";
 import { VIEWING_TTL_MS } from "../../viewing.ts";
 import { rowsOf } from "../alerts-world.ts";
 import { asking } from "../client.ts";
@@ -46,7 +48,7 @@ describe("an alert", { skip: BROWSER_SKIP }, () => {
 			},
 			context,
 		);
-		// Every word on a session in sight, once the server took it.
+		// Every word on a session in sight, once the server took it, and how many listen for the worker's messages.
 		await page.browser.call("Page.addScriptToEvaluateOnNewDocument", {
 			source: `{
 				const plain = window.fetch;
@@ -55,6 +57,18 @@ describe("an alert", { skip: BROWSER_SKIP }, () => {
 					const answer = await plain(url, init);
 					if (url === "/x/web-push/viewing") window.said.push(JSON.parse(init.body).visible);
 					return answer;
+				};
+				const { addEventListener, removeEventListener } = EventTarget.prototype;
+				window.listening = 0;
+				// A page that isn't secure, as about:blank, has none.
+				const workers = window.ServiceWorkerContainer?.prototype ?? {};
+				workers.addEventListener = function (type, ...rest) {
+					if (type === "message") window.listening += 1;
+					addEventListener.call(this, type, ...rest);
+				};
+				workers.removeEventListener = function (type, ...rest) {
+					if (type === "message") window.listening -= 1;
+					removeEventListener.call(this, type, ...rest);
 				};
 			}`,
 		});
@@ -108,15 +122,28 @@ describe("an alert", { skip: BROWSER_SKIP }, () => {
 			all.map(({ title, body, tag, renotify, data }) => ({ title, body, tag, renotify, data })))`);
 	};
 
-	/** Clicks the notification shown, which goes to session `at` inside the page. */
-	const clicked = async (at: SessionId) => {
-		// The worker's own click handler, run in the worker on the notification shown.
-		await page.browser.evaluate("window.sameDocument = true");
-		await inWorker(`(async () => {
+	/**
+	 * Waits until the page has settled on an address of session `at`, and has the coding app show it. Until Pi has
+	 * replaced an `/at/` address, the page before it is still drawn, with a composer of its own.
+	 */
+	const landed = async (at: SessionId) => {
+		await page.browser.wait(`location.pathname.startsWith("/w/") && location.pathname.endsWith("/${at}")`);
+		assert.equal(await page.browser.evaluate("location.search"), `?app=${CodingApp}`);
+		await page.browser.wait(`document.querySelector("[data-coding-session] [data-composer]")`);
+	};
+
+	/** Clicks the notification shown: the worker's own click handler, run in the worker. */
+	const tap = () =>
+		inWorker(`(async () => {
 			const [notification] = await self.registration.getNotifications();
 			self.dispatchEvent(new NotificationEvent("notificationclick", { notification }));
 		})()`);
-		await page.browser.wait(`location.pathname.endsWith("/${at}") && document.querySelector("[data-composer]")`);
+
+	/** Clicks the notification shown, which goes to session `at` inside the page. */
+	const clicked = async (at: SessionId) => {
+		await page.browser.evaluate("window.sameDocument = true");
+		await tap();
+		await landed(at);
 		assert.equal(await page.browser.evaluate("window.sameDocument"), true);
 		assert.equal(await page.browser.evaluate("window.own.getNotifications().then((all) => all.length)"), 0);
 	};
@@ -139,6 +166,31 @@ describe("an alert", { skip: BROWSER_SKIP }, () => {
 			},
 		]);
 		await clicked(at);
+	});
+
+	/** Has Pi open with Home, so a session's address that names no app shows Home. */
+	const opensWithHome = async () => {
+		const { pi, setOpensWith, setDefaultApp } = await thingsStore(page.server.host, context);
+		await setOpensWith({ workspace: pi, opensWith: { kind: "app", app: HomeApp } }, context);
+		await setDefaultApp({ app: CodingApp }, context);
+	};
+
+	it("clicked goes to the session where Pi opens with Home", async () => {
+		await opensWithHome();
+		const at = await session("Tidy the README", ["Done with it."]);
+		await allowed();
+		await page.open("/");
+		await write(at);
+		await until(() => spied.length === 1);
+		await shownOf(spied[0]!.payload);
+		await clicked(at);
+	});
+
+	it("opens the session in a new window where Pi opens with Home", async () => {
+		await opensWithHome();
+		const at = await session("Tidy the README", ["Done with it."]);
+		await page.open(sessionPath(at));
+		await landed(at);
 	});
 
 	it("of a sudo request comes once the page is hidden, says so on the same notification, and a click goes there", async () => {
@@ -262,6 +314,171 @@ describe("an alert", { skip: BROWSER_SKIP }, () => {
 		await write(at);
 		await until(() => spied.length === 2);
 		assert.deepEqual(says(), ["Finished", "Finished"]);
+	});
+
+	/** Opens Home and shows an alert of session `at` there. */
+	const alerted = async (at: SessionId) => {
+		await allowed();
+		await page.open("/");
+		await shownOf(JSON.stringify({ title: "Tidy the README", body: "Finished", session: at }));
+	};
+
+	/** What `request` on the store of noted clicks answers, once all asked of it before is done. */
+	const inClicks = (request: string) =>
+		page.browser.evaluate(`(async () => {
+			const opened = Promise.withResolvers();
+			const opening = indexedDB.open(${JSON.stringify(CLICKS_DB)}, 1);
+			opening.onupgradeneeded = () => opening.result.createObjectStore(${JSON.stringify(CLICKS_STORE)});
+			opening.onsuccess = opened.resolve;
+			opening.onerror = () => opened.reject(opening.error);
+			await opened.promise;
+			const done = Promise.withResolvers();
+			const asking = opening.result.transaction(${JSON.stringify(CLICKS_STORE)}, "readwrite");
+			const asked = asking.objectStore(${JSON.stringify(CLICKS_STORE)}).${request};
+			asking.oncomplete = done.resolve;
+			asking.onabort = () => done.reject(asking.error);
+			await done.promise;
+			opening.result.close();
+			return asked.result ?? null;
+		})()`);
+	const note = (click: unknown) => inClicks(`put(${JSON.stringify(click)}, ${JSON.stringify(CLICK_KEY)})`);
+
+	const noted = () => inClicks(`get(${JSON.stringify(CLICK_KEY)})`);
+
+	/** Waits until the plugin runs on the page, no click is noted any more, and the page went where one led. */
+	const looked = async () => {
+		await page.browser.wait("window.listening > 0 && location.search !== ''");
+		while ((await noted()) !== null) await delay(20);
+		await page.browser.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))");
+	};
+
+	/** The click that led to session `at` is over: it made one step, and no reload or later visit makes it again. */
+	const over = async (at: SessionId) => {
+		const steps = async () => (await page.browser.history()).urls.filter((url) => url.includes(at)).length;
+		await looked();
+		assert.equal(await steps(), 1);
+		await page.browser.reload();
+		await looked();
+		await landed(at);
+		assert.equal(await steps(), 1);
+		await page.open("/");
+		await looked();
+		await page.browser.reload();
+		await looked();
+		assert.equal(await page.browser.evaluate("location.pathname"), "/");
+		assert.equal(await steps(), 1);
+	};
+
+	/**
+	 * Opens Pi and clicks the notification shown while it still loads. The page draws nothing before `window.draw()`, as
+	 * React's own messages wait for it, so no plugin runs there and nothing of it hears the worker's message.
+	 */
+	const tappedLoading = async () => {
+		const { identifier } = (await page.browser.call("Page.addScriptToEvaluateOnNewDocument", {
+			source: `{
+				const { postMessage } = MessagePort.prototype;
+				const { promise, resolve } = Promise.withResolvers();
+				window.draw = resolve;
+				MessagePort.prototype.postMessage = function (...message) {
+					promise.then(() => postMessage.apply(this, message));
+				};
+				// How many of the page's own listened at each message.
+				window.heard = [];
+				EventTarget.prototype.addEventListener.call(navigator.serviceWorker, "message", () =>
+					window.heard.push(window.listening));
+			}`,
+		})) as { readonly identifier: string };
+		await page.open("/");
+		await page.browser.call("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+		await tap();
+		await page.browser.wait("window.heard.length > 0");
+		assert.deepEqual(await page.browser.evaluate("window.heard"), [0]);
+	};
+
+	it("clicked goes there once, and no reload or later visit goes there again", async () => {
+		const at = await session("Tidy the README", ["Done with it."]);
+		await alerted(at);
+		await clicked(at);
+		await over(at);
+	});
+
+	it("clicked while Pi still loads goes to the session once it has", async () => {
+		const at = await session("Tidy the README", ["Done with it."]);
+		await alerted(at);
+		await tappedLoading();
+		await page.browser.evaluate("window.draw()");
+		await landed(at);
+		await over(at);
+	});
+
+	it("clicked while Pi still loads goes to the session also if it is loaded again", async () => {
+		const at = await session("Tidy the README", ["Done with it."]);
+		await alerted(at);
+		await tappedLoading();
+		await page.browser.reload();
+		await landed(at);
+		await over(at);
+	});
+
+	it("clicked right before a reload goes to the session", async () => {
+		const at = await session("Tidy the README", ["Done with it."]);
+		await alerted(at);
+		await tap();
+		await page.browser.reload();
+		await landed(at);
+		await over(at);
+	});
+
+	it("clicked during a reload the server is slow to answer goes to the session", async () => {
+		const at = await session("Tidy the README", ["Done with it."]);
+		await alerted(at);
+		// What a reload tells the page at once. The page goes on until the answer, and then loads its old address.
+		await page.browser.evaluate(`window.dispatchEvent(new Event("beforeunload"))`);
+		await tap();
+		await landed(at);
+		await delay(1000);
+		assert.notEqual(await noted(), null);
+		await page.open("/");
+		await landed(at);
+		await looked();
+	});
+
+	it("goes to the session of a noted click once the page shows again", async () => {
+		const at = await session("Tidy the README", ["Done with it."]);
+		for (const shows of [
+			`document.dispatchEvent(new Event("visibilitychange"))`,
+			`window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }))`,
+		]) {
+			await page.open("/");
+			await looked();
+			await note({ session: at, at: Date.now() });
+			await page.browser.evaluate(shows);
+			await landed(at);
+			await looked();
+		}
+	});
+
+	it("takes a noted click away that is too old or none, and goes nowhere", async () => {
+		const at = await session("Tidy the README", ["Done with it."]);
+		await page.open("/");
+		for (const click of [
+			{ session: at, at: Date.now() - CLICK_TTL_MS - 1 },
+			{ session: at },
+			{ session: at, at: String(Date.now()) },
+			{ session: "../../evil", at: Date.now() },
+			{ session: 42, at: Date.now() },
+			at,
+		]) {
+			await looked();
+			await note(click);
+			await page.browser.reload();
+			await looked();
+			assert.equal(await page.browser.evaluate("location.pathname"), "/", JSON.stringify(click));
+		}
+		// One that is neither does lead there.
+		await note({ session: at, at: Date.now() - CLICK_TTL_MS / 2 });
+		await page.browser.reload();
+		await landed(at);
 	});
 
 	it("clicked with a session's id that is none goes nowhere", async () => {

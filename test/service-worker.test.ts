@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import { runInNewContext } from "node:vm";
 import webPush from "web-push";
-import { OPEN_SESSION, SUBSCRIPTION_CHANGED } from "../contract.ts";
+import { CLICK_KEY, CLICKS_DB, CLICKS_STORE, OPEN_SESSION, SUBSCRIPTION_CHANGED } from "../contract.ts";
 import { TEST_PAYLOAD } from "../send.ts";
 import { serviceWorker } from "../service-worker.ts";
 
@@ -50,8 +50,50 @@ function windowAt({
 	};
 }
 
-/** The script with its browser's `self`, and the ways to fire an event and read what it did. */
-function worker(publicKey: string) {
+/** A request or a transaction of a `clickStore`: its handlers, which the script sets, run a turn later. */
+type Asked = { result?: unknown; error?: unknown } & Partial<
+	Record<"onupgradeneeded" | "onsuccess" | "onerror" | "oncomplete" | "onabort", () => void>
+>;
+
+/** An `indexedDB` of the browser with nothing in it: `kept` holds what a completed transaction wrote, by its place. */
+function clickStore() {
+	const kept = new Map<string, unknown>();
+	const stores = new Set<string>();
+	const indexedDB = {
+		open(name: string) {
+			const opening: Asked = {
+				result: {
+					createObjectStore: (store: string) => stores.add(store),
+					transaction(store: string, mode: string) {
+						assert.ok(stores.has(store));
+						assert.equal(mode, "readwrite");
+						const writing: Asked & { objectStore?: unknown } = {};
+						writing.objectStore = () => ({
+							put(value: unknown, key: string) {
+								const written = structuredClone(value);
+								setImmediate(() => {
+									kept.set(`${name}/${store}/${key}`, written);
+									writing.oncomplete?.();
+								});
+							},
+						});
+						return writing;
+					},
+					close() {},
+				},
+			};
+			setImmediate(() => {
+				opening.onupgradeneeded?.();
+				opening.onsuccess?.();
+			});
+			return opening;
+		},
+	};
+	return { kept, indexedDB };
+}
+
+/** The script with its browser's `self` and `indexedDB`, if any, and the ways to fire an event and read what it did. */
+function worker(publicKey: string, indexedDB?: { open(name: string): unknown }) {
 	const listeners = new Map<string, Listener>();
 	const shown: { readonly title: unknown; readonly options: unknown }[] = [];
 	const opened: string[] = [];
@@ -98,7 +140,13 @@ function worker(publicKey: string) {
 		},
 	};
 
-	runInNewContext(serviceWorker(publicKey), { self, atob, Uint8Array, RegExp });
+	runInNewContext(serviceWorker(publicKey), {
+		self,
+		atob,
+		Uint8Array,
+		RegExp,
+		...(indexedDB === undefined ? {} : { indexedDB }),
+	});
 
 	return {
 		shown,
@@ -224,13 +272,66 @@ it("clicks a session alert into the focused top-level window", async () => {
 	assert.deepEqual(sw.opened, []);
 });
 
+it("notes a session's click before it posts it to a window", async () => {
+	const { kept, indexedDB } = clickStore();
+	const sw = worker(KEYS.publicKey, indexedDB);
+	const pi = windowAt();
+	const { postMessage } = pi;
+	let atPost: unknown;
+	pi.postMessage = (message) => {
+		atPost = Object.fromEntries(kept);
+		postMessage(message);
+	};
+	sw.openWindows([pi]);
+	const before = Date.now();
+	await sw.click({ session: SESSION });
+	const place = `${CLICKS_DB}/${CLICKS_STORE}/${CLICK_KEY}`;
+	const { at } = kept.get(place) as { readonly at: number };
+	assert.ok(before <= at && at <= Date.now());
+	assert.deepEqual(atPost, { [place]: { session: SESSION, at } });
+	assert.deepEqual(pi.posted, [{ type: OPEN_SESSION, session: SESSION }]);
+	assert.equal(pi.focuses, 1);
+});
+
+it("notes no click that opens a window, and none of a test notification", async () => {
+	const { kept, indexedDB } = clickStore();
+	const sw = worker(KEYS.publicKey, indexedDB);
+	await sw.click({ session: SESSION });
+	assert.deepEqual(sw.opened, [`/at/w/${SESSION}?app=pi.coding.app`]);
+	const pi = windowAt();
+	sw.openWindows([pi]);
+	await sw.click(undefined);
+	assert.equal(pi.focuses, 1);
+	assert.deepEqual([...kept], []);
+});
+
+it("posts a click and focuses the window also where it can't be noted", async () => {
+	const refusing: Asked = { error: new Error("no storage") };
+	for (const open of [
+		() => {
+			throw new Error("no storage");
+		},
+		() => {
+			setImmediate(() => refusing.onerror?.());
+			return refusing;
+		},
+	]) {
+		const sw = worker(KEYS.publicKey, { open });
+		const pi = windowAt();
+		sw.openWindows([pi]);
+		await sw.click({ session: SESSION });
+		assert.deepEqual(pi.posted, [{ type: OPEN_SESSION, session: SESSION }]);
+		assert.equal(pi.focuses, 1);
+	}
+});
+
 it("does not count a nested frame as a window", async () => {
 	const sw = worker(KEYS.publicKey);
 	const frame = windowAt({ focused: true, frameType: "nested" });
 	sw.openWindows([frame]);
 	await sw.click({ session: SESSION });
 	assert.equal(sw.closed, 1);
-	assert.deepEqual(sw.opened, [`/at/w/${SESSION}`]);
+	assert.deepEqual(sw.opened, [`/at/w/${SESSION}?app=pi.coding.app`]);
 	assert.deepEqual(frame.posted, []);
 	assert.equal(frame.focuses, 0);
 });
@@ -240,7 +341,7 @@ it("opens the session's page when no window is open", async () => {
 	sw.openWindows([]);
 	await sw.click({ session: SESSION });
 	assert.equal(sw.closed, 1);
-	assert.deepEqual(sw.opened, [`/at/w/${SESSION}`]);
+	assert.deepEqual(sw.opened, [`/at/w/${SESSION}?app=pi.coding.app`]);
 });
 
 it("focuses an open window on a test click without posting or opening", async () => {
