@@ -102,6 +102,9 @@ Both are treated alike.
 Whom a request asks is fixed when it is raised: all of the session's Admins, or only the people the sudo plugin names,
 such as the Pi's owner. An Admin who isn't among them can't approve it and gets no alert, whatever pages they have open.
 
+Someone the owner takes off the sudo plugin's allowed list while a request is open can still get that request's alert,
+which holds only the session's title and the fixed phrase. They can no longer approve or decline it.
+
 **A server plugin can't list whom a request asks:** Pi tells each person only about themselves. So Web Push alerts a
 person who started the session or wrote in it only once it is certain that Pi asks them:
 
@@ -209,9 +212,10 @@ To run a checkout, install its packages as above and give its folder as the plug
 `worker.ts` watches a session on its own worker, `rest.ts` holds the rule for when its work ended, `alerts.ts` decides on
 the server who is told, and `sudo.ts` does so for sudo requests. `page-hold.tsx` is what runs on every page.
 
-The tests of sudo requests use stand-ins for that plugin under both of its names. `ROAM_SUDO=<folder of roam.sudo 0.3.0>
-npm test` also runs the cases beside the real one, in that version under its old name. They load a copy of it whose only
-sudo is the stand-in of its own tests, and start no other.
+The tests of sudo requests use stand-ins for that plugin under both of its names. `ROAM_SUDO=<folder> npm test` also runs
+the cases beside the real one; without `ROAM_SUDO` they are skipped. The folder is a checkout, with its tests, of
+`lamer217.sudo` 0.4.0 or of the older `roam.sudo` 0.3.0, and no other version. The cases load a copy of it whose only sudo
+is the stand-in of its own tests, and start no other.
 
 `npm run test:page` opens a real Chrome; `test/page/alerts.test.ts` also runs a real session worker. No test reaches a
 push service. The tests load a copy of the plugin outside this folder: a build bundles dependencies from the plugin's own

@@ -13,6 +13,9 @@
 A sudo request can be raised to some of a session's Admins only, such as the Pi's owner. As before, only people Pi asks
 are alerted; tests now hold that for requests that name their recipients, under both names.
 
+With `lamer217.sudo` 0.4.0, someone taken off its allowed list while a request is open can still get that request's
+alert (the session's title and the fixed phrase), but can't approve or decline it.
+
 Devices need no reopening for the update from 0.3.1.
 
 ## [0.3.1]
