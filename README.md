@@ -5,10 +5,25 @@ fails while they aren't looking at it. For Pi Roam 1.12.0, with no change to Pi 
 
 ## Install
 
-1. In this folder: `npm install --ignore-scripts --no-package-lock`.
-2. `pi-roam plugin install <this folder>`, or **Add plugin** on the Plugins page, then **Apply**. It needs no
-   restart: its dependencies are bundled into it. (`supports-color` is one only because `web-push`'s `debug` names it,
-   and the bundler has to find it.)
+You need Pi Roam 1.12 or newer. On the machine it runs on:
+
+```sh
+pi-roam plugin install git:github.com/Lamer217/pi-roam-web-push
+```
+
+That follows the repository. To stay on one version, name its tag:
+
+```sh
+pi-roam plugin install git:github.com/Lamer217/pi-roam-web-push@v0.3.1
+```
+
+Or use **Add plugin** on the Plugins page with the same `git:` source. If the Plugins page shows the plugin as pending,
+press **Apply**. It needs no restart: its dependencies are bundled into it. (`supports-color` is one only because
+`web-push`'s `debug` names it, and the bundler has to find it.)
+
+In Pi Roam the plugin's name is `web-push`. The code is at
+[github.com/Lamer217/pi-roam-web-push](https://github.com/Lamer217/pi-roam-web-push), under the MIT License. To run a
+checkout instead, run `npm install --ignore-scripts --no-package-lock` in its folder and give that folder as the source.
 
 ## Use
 
@@ -120,10 +135,19 @@ The push service sees which device gets a message and when; what it says is encr
 
 ## Update, and back
 
-**From 0.2.0:**
+**From 0.3.0:**
+
+1. Put the new files in the plugin's folder (or `pi-roam plugin update` the `git:` source) and press **Apply** on the
+   Plugins page. Pi needs no restart.
+2. **Open Pi once on each device after the update**, so its service worker is the new one: it opens the session in the
+   coding app, and keeps a tap the page could not take yet. Devices stay enabled, with their switches as they were.
+3. To check, have a session out of sight finish and tap its alert; it opens that session in the coding app.
+
+**From 0.2.0 to 0.3.0:**
 
 1. Put the new files in the plugin's folder and press **Apply** on the Plugins page. Pi needs no restart.
-2. No device has to be opened or enabled again: the service worker and what is sent to it are the same.
+2. No device had to be opened or enabled again for that update: the service worker and what is sent to it were the same
+   then. (0.3.1 changes the service worker: open Pi once on each device as above.)
 3. To check, have an agent ask for a harmless command with the session out of sight. In a Pi with more than one person,
    first open any session on some device.
 

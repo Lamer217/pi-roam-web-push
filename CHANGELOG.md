@@ -1,3 +1,21 @@
+## [0.3.1]
+
+### Added
+
+- The plugin is published under `Lamer217`: `pi-roam plugin install git:github.com/Lamer217/pi-roam-web-push` (name the
+  tag `@v0.3.1` to stay on this version).
+
+### Fixed
+
+- A tap on an alert opens the session in the coding app, also where Pi opens with another app, such as Home.
+- A tap is kept while Pi is still loading or reloading: the service worker notes the tapped session before it tells the
+  page, and the page goes there when it mounts, is shown again or is loaded again. A noted tap is forgotten after a
+  minute and never leads there twice.
+
+### Changed
+
+- Open Pi once on each device after the update, so its service worker is the new one.
+
 ## [0.3.0]
 
 ### Added
@@ -12,7 +30,8 @@
 
 - A sudo request no longer alerts as "Needs your input". All other alerts are as before.
 
-Devices need no reopening after the update from 0.2.0.
+Devices needed no reopening for the update from 0.2.0 to 0.3.0: the service worker was the same then. 0.3.1 changes
+it, so open Pi once on each device for it.
 
 ## [0.2.0]
 
